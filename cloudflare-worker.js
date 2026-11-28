@@ -64,4 +64,33 @@ export class RoomService extends DurableObject {
   }
 }
 
-export default worker;
+const translateHeaders = { 'content-type': 'application/json', 'cache-control': 'no-store' };
+const translateError = status => new Response(JSON.stringify({ error: 'Translation is unavailable.' }), { status, headers: translateHeaders });
+
+// Fallback for browsers without on-device translation (mobile Chrome, Safari, iOS).
+async function handleTranslate(request, env) {
+  if (request.method !== 'POST') return translateError(405);
+  const origin = request.headers.get('origin');
+  if (origin && origin !== new URL(request.url).origin) return translateError(403);
+  if (!env.AI) return translateError(503);
+  let input;
+  try { input = await request.json(); } catch { return translateError(400); }
+  const code = value => typeof value === 'string' && /^[a-z]{2}$/.test(value);
+  const text = typeof input?.text === 'string' ? input.text.trim() : '';
+  if (!text || text.length > 2000 || !code(input.source) || !code(input.target) || input.source === input.target) return translateError(400);
+  try {
+    const result = await env.AI.run('@cf/meta/m2m100-1.2b', { text, source_lang: input.source, target_lang: input.target });
+    if (typeof result?.translated_text !== 'string') return translateError(502);
+    return new Response(JSON.stringify({ text: result.translated_text }), { headers: translateHeaders });
+  } catch {
+    return translateError(502);
+  }
+}
+
+export default {
+  ...worker,
+  fetch(request, env, ctx) {
+    if (new URL(request.url).pathname === '/api/translate') return handleTranslate(request, env);
+    return worker.fetch(request, env, ctx);
+  },
+};
