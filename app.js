@@ -10,7 +10,7 @@ if (android) get('android-download')?.remove();
 const ui = Object.fromEntries(['invite', 'status', 'remote', 'placeholder', 'stage-title', 'stage-description',
   'start', 'self', 'local', 'overlay', 'mic', 'camera', 'speaker', 'captions', 'end', 'spoken', 'source',
   'target', 'caption-status', 'history', 'chat-toggle', 'chat-label', 'chat-panel', 'chat-status',
-  'chat-messages', 'mic-device', 'camera-device', 'speaker-device', 'mic-hint', 'speaker-device-label', 'chat-form', 'chat-input', 'chat-send', 'invite-qr', 'invite-qr-code', 'share-qr',
+  'chat-messages', 'chat-reply', 'mic-device', 'camera-device', 'speaker-device', 'mic-hint', 'speaker-device-label', 'chat-form', 'chat-input', 'chat-send', 'invite-qr', 'invite-qr-code', 'share-qr',
   'flip', 'pip-handle', 'settings', 'fullscreen', 'fullscreen-label', 'chat-badge', 'chat-close', 'chat-previews', 'toast', 'settings-backdrop', 'settings-close', 'sidebar'].map(id => [id, get(id)]));
 const icon = path => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg>';
 const cameraIcon = icon('<rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/>');
@@ -342,6 +342,7 @@ function renderContacts(state) {
       remove.textContent = t('Remove');
       remove.setAttribute('aria-label', t('Remove {name}', { name: contact.label }));
       remove.addEventListener('click', async () => {
+        if (!window.confirm(t('Remove {name}?', { name: contact.label }))) return;
         try {
           await contactsRequest('/remove', { code: contact.code });
           await refreshContacts();
@@ -586,9 +587,16 @@ function getTranslator(session, source, target) {
   session.translation = model;
   model.ready = (async () => {
     try {
-      const translator = android
-        ? await androidTranslator(source, target)
-        : await globalThis.Translator.create({ sourceLanguage: source, targetLanguage: target });
+      let translator;
+      if (android) translator = await androidTranslator(source, target);
+      else {
+        try {
+          translator = await globalThis.Translator.create({ sourceLanguage: source, targetLanguage: target });
+        } catch {
+          // No on-device translator (mobile browsers, Safari): translate on the server instead.
+          translator = serverTranslator(source, target);
+        }
+      }
       if (call !== session || session.translation !== model) {
         translator.destroy();
         return;
@@ -600,6 +608,21 @@ function getTranslator(session, source, target) {
     }
   })();
   return model.ready;
+}
+
+function serverTranslator(source, target) {
+  return {
+    online: true,
+    async translate(text) {
+      const response = await fetch('/api/translate', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text, source, target }),
+      });
+      if (!response.ok) throw new Error('Translation is unavailable.');
+      return (await response.json()).text;
+    },
+    destroy() {},
+  };
 }
 
 async function translateText(translator, text) {
@@ -638,7 +661,8 @@ function translatePendingChat(session) {
       if (call !== session || entry.translating !== target || ui.target.value !== target || !translated?.trim()) return;
       entry.body.textContent = translated;
       if (entry.preview?.isConnected) entry.preview.querySelector('.preview-text').textContent = translated;
-      entry.sender.textContent = t('{sender} · {language}', { sender: t('Partner'), language: languages[target] });
+      const language = translator.online ? t('{language}, translated online', { language: languages[target] }) : languages[target];
+      entry.sender.textContent = t('{sender} · {language}', { sender: t('Partner'), language });
       session.pendingChat.delete(message);
     }).catch(() => {
       // Keep the original when the device cannot translate this message.
@@ -692,7 +716,8 @@ function previewName() {
 
 function showChatPreview(text) {
   const box = ui['chat-previews'];
-  const bubble = document.createElement('div');
+  const bubble = document.createElement('button');
+  bubble.type = 'button';
   bubble.className = 'chat-preview';
   bubble.dir = 'auto';
   const name = document.createElement('strong');
@@ -711,21 +736,234 @@ function showChatPreview(text) {
   return bubble;
 }
 
-function addChatMessage(text, fromSelf, locale) {
+const chatRecords = new Map();
+const chatIdPattern = /^[\w-]+$/;
+let selectedChat;
+let compose;
+let statusTimer;
+const chatBar = document.createElement('div');
+chatBar.className = 'chat-actions';
+chatBar.setAttribute('role', 'toolbar');
+chatBar.addEventListener('click', event => event.stopPropagation());
+
+function newChatId() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function validChatId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 64 && chatIdPattern.test(id);
+}
+
+function displayedText(record) {
+  return record.deleted ? t('Message deleted') : record.body.textContent;
+}
+
+function snippet(text) {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > 80 ? clean.slice(0, 80).trimEnd() + '…' : clean;
+}
+
+function senderName(record) {
+  return record.fromSelf ? t('You') : t('Partner');
+}
+
+function flashChatStatus(text) {
+  const status = ui['chat-status'];
+  clearTimeout(statusTimer);
+  status.textContent = text;
+  status.hidden = false;
+  statusTimer = setTimeout(updateChatAvailability, 3000);
+}
+
+function selectChat(record) {
+  if (selectedChat) {
+    selectedChat.article.classList.remove('selected');
+    selectedChat.article.removeAttribute('aria-pressed');
+  }
+  chatBar.remove();
+  selectedChat = record;
+  if (!record) return;
+  record.article.classList.add('selected');
+  record.article.setAttribute('aria-pressed', 'true');
+  chatBar.replaceChildren();
+  chatBar.setAttribute('aria-label', t('Message actions'));
+  const actions = [['Reply', replyToChat], ['Forward', forwardChat]];
+  if (record.fromSelf) actions.push(['Edit', editChat], ['Delete', deleteChat]);
+  for (const [label, handler] of actions) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = t(label);
+    button.addEventListener('click', () => handler(record));
+    chatBar.append(button);
+  }
+  record.article.after(chatBar);
+  chatBar.scrollIntoView({ block: 'nearest' });
+}
+
+function resetChatState() {
+  selectChat(undefined);
+  chatRecords.clear();
+  clearCompose();
+  clearTimeout(statusTimer);
+}
+
+function renderCompose() {
+  const banner = ui['chat-reply'];
+  banner.hidden = !compose;
+  ui['chat-send'].textContent = compose?.mode === 'edit' ? t('Save') : t('Send');
+  if (!compose) return;
+  const record = chatRecords.get(compose.id);
+  const editing = compose.mode === 'edit';
+  banner.querySelector('.reply-label').textContent = editing ? t('Editing message') : senderName(record);
+  banner.querySelector('.reply-snippet').textContent = snippet(editing ? record.text : displayedText(record));
+  banner.querySelector('button').setAttribute('aria-label', editing ? t('Cancel editing') : t('Cancel reply'));
+}
+
+function clearCompose() {
+  if (compose?.mode === 'edit') {
+    ui['chat-input'].value = '';
+    updateChatAvailability();
+  }
+  compose = undefined;
+  renderCompose();
+}
+
+function replyToChat(record) {
+  if (compose?.mode === 'edit') ui['chat-input'].value = '';
+  compose = { mode: 'reply', id: record.id };
+  selectChat(undefined);
+  renderCompose();
+  updateChatAvailability();
+  ui['chat-input'].focus();
+}
+
+function editChat(record) {
+  compose = { mode: 'edit', id: record.id };
+  selectChat(undefined);
+  ui['chat-input'].value = record.text;
+  renderCompose();
+  updateChatAvailability();
+  ui['chat-input'].focus();
+}
+
+async function forwardChat(record) {
+  const text = record.fromSelf ? record.text : record.body.textContent;
+  selectChat(undefined);
+  if (navigator.share) {
+    try {
+      await navigator.share({ text });
+      return;
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    flashChatStatus(t('Message copied'));
+  } catch {
+    flashChatStatus(t('Could not forward this message.'));
+  }
+}
+
+function markDeleted(record) {
+  if (selectedChat === record) selectChat(undefined);
+  if (compose?.id === record.id) clearCompose();
+  record.deleted = true;
+  record.article.classList.add('deleted');
+  record.article.removeAttribute('tabindex');
+  record.article.querySelector('.chat-quote')?.remove();
+  record.body.textContent = t('Message deleted');
+  record.sender.textContent = senderName(record);
+  record.sender.parentElement.querySelector('.chat-edited').textContent = '';
+  refreshQuotes(record);
+  const pending = call?.pendingChat.get(record.article);
+  if (pending) {
+    pending.translating = undefined;
+    pending.preview?.remove();
+    call.pendingChat.delete(record.article);
+  }
+}
+
+function deleteChat(record) {
+  const channel = call?.channel;
+  if (channel?.readyState !== 'open' || !window.confirm(t('Delete this message for both of you?'))) return;
+  try {
+    channel.send(JSON.stringify({ type: 'chat-delete', id: record.id }));
+  } catch {
+    flashChatStatus(t('Message could not be sent. Try again.'));
+    return;
+  }
+  markDeleted(record);
+}
+
+function markEdited(record) {
+  record.edited = true;
+  record.article.querySelector('.chat-edited').textContent = ' · ' + t('edited');
+  refreshQuotes(record);
+}
+
+// Keep reply quotes in step with edits and deletions of the message they quote.
+function refreshQuotes(record) {
+  for (const quote of ui['chat-messages'].querySelectorAll('.chat-quote')) {
+    if (quote.dataset.target === record.id) quote.querySelector('span').textContent = snippet(displayedText(record));
+  }
+}
+
+function jumpToChat(id) {
+  const target = chatRecords.get(id);
+  if (!target) return;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  target.article.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+  target.article.classList.remove('flash');
+  void target.article.offsetWidth;
+  target.article.classList.add('flash');
+  setTimeout(() => target.article.classList.remove('flash'), 1600);
+}
+
+function addChatMessage(text, fromSelf, locale, options = {}) {
   const message = document.createElement('article');
   message.className = fromSelf ? 'chat-message from-self' : 'chat-message';
-  const sender = document.createElement('small');
+  message.tabIndex = 0;
+  const head = document.createElement('small');
+  const sender = document.createElement('span');
   sender.textContent = fromSelf ? t('You') : t('Partner');
+  const edited = document.createElement('span');
+  edited.className = 'chat-edited';
+  head.append(sender, edited);
   const body = document.createElement('div');
   body.dir = 'auto';
   body.textContent = text;
-  message.append(sender, body);
+  let id = options.id;
+  if (!validChatId(id) || chatRecords.has(id)) id = newChatId();
+  const record = { id, article: message, sender, body, fromSelf, text, locale, deleted: false, edited: false };
+  message.dataset.id = id;
+  const quoted = options.replyTo && chatRecords.get(options.replyTo);
+  if (options.replyTo) {
+    const quote = document.createElement('div');
+    quote.className = 'chat-quote';
+    quote.dir = 'auto';
+    const name = document.createElement('strong');
+    name.textContent = quoted ? senderName(quoted) : '';
+    const quoteText = document.createElement('span');
+    quoteText.textContent = quoted ? snippet(displayedText(quoted)) : t('Original message unavailable');
+    quote.append(name, quoteText);
+    if (quoted) quote.dataset.target = options.replyTo;
+    message.append(quote);
+  }
+  message.append(head, body);
+  chatRecords.set(id, record);
   const log = ui['chat-messages'];
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   log.append(message);
-  if (log.childElementCount > 200) {
-    call?.pendingChat.delete(log.firstElementChild);
-    log.firstElementChild.remove();
+  if (chatRecords.size > 200) {
+    const oldest = log.querySelector('.chat-message');
+    call?.pendingChat.get(oldest)?.preview?.remove();
+    call?.pendingChat.delete(oldest);
+    if (selectedChat?.article === oldest) selectChat(undefined);
+    if (compose?.id === oldest.dataset.id) clearCompose();
+    chatRecords.delete(oldest.dataset.id);
+    oldest.remove();
   }
   if (!fromSelf && locale && call) {
     call.pendingChat.set(message, { text, locale, sender, body });
@@ -740,24 +978,97 @@ function addChatMessage(text, fromSelf, locale) {
   }
 }
 
+function handleChatEdit(session, message) {
+  const record = validChatId(message.id) && chatRecords.get(message.id);
+  if (!record || record.fromSelf || record.deleted) return;
+  if (typeof message.text !== 'string' || message.text.length > maxChatLength || !message.text.trim()) return;
+  const text = message.text.trim();
+  const locale = Object.hasOwn(languages, message.locale) ? message.locale : record.locale || session.remoteLocale;
+  const old = session.pendingChat.get(record.article);
+  if (old) old.translating = undefined;
+  record.text = text;
+  record.locale = locale;
+  record.body.textContent = text;
+  record.sender.textContent = t('Partner');
+  markEdited(record);
+  if (old?.preview?.isConnected) old.preview.querySelector('.preview-text').textContent = text;
+  if (locale) {
+    session.pendingChat.set(record.article, { text, locale, sender: record.sender, body: record.body, preview: old?.preview });
+    translatePendingChat(session);
+  }
+}
+
+function handleChatDelete(message) {
+  const record = validChatId(message.id) && chatRecords.get(message.id);
+  if (!record || record.fromSelf || record.deleted) return;
+  markDeleted(record);
+}
+
 function handleChatSubmit(event) {
   event.preventDefault();
   const input = ui['chat-input'];
   const text = input.value.trim();
   const channel = call?.channel;
   if (!text || text.length > maxChatLength || channel?.readyState !== 'open') return;
+  const editing = compose?.mode === 'edit' ? chatRecords.get(compose.id) : undefined;
+  if (compose?.mode === 'edit' && !editing) return;
+  const id = editing ? editing.id : newChatId();
+  const replyTo = compose?.mode === 'reply' && chatRecords.has(compose.id) ? compose.id : undefined;
+  const payload = editing
+    ? { type: 'chat-edit', id, text, locale: ui.spoken.value }
+    : { type: 'chat', id, text, locale: ui.spoken.value };
+  if (replyTo) payload.replyTo = replyTo;
   try {
-    channel.send(JSON.stringify({ type: 'chat', text, locale: ui.spoken.value }));
+    channel.send(JSON.stringify(payload));
   } catch {
     ui['chat-status'].textContent = t('Message could not be sent. Try again.');
     ui['chat-status'].hidden = false;
     return;
   }
-  addChatMessage(text, true);
+  if (editing) {
+    editing.text = text;
+    editing.body.textContent = text;
+    markEdited(editing);
+  } else addChatMessage(text, true, undefined, { id, replyTo });
+  compose = undefined;
+  renderCompose();
   input.value = '';
   updateChatAvailability();
   input.focus();
 }
+
+function handleChatLogClick(event) {
+  if (chatBar.contains(event.target)) return;
+  const quote = event.target.closest?.('.chat-quote');
+  if (quote?.dataset.target) {
+    jumpToChat(quote.dataset.target);
+    return;
+  }
+  const article = event.target.closest?.('.chat-message');
+  if (!article) return selectChat(undefined);
+  const record = chatRecords.get(article.dataset.id);
+  if (!record || record.deleted) return selectChat(undefined);
+  if (String(window.getSelection?.() ?? '')) return;
+  selectChat(selectedChat === record ? undefined : record);
+}
+
+ui['chat-messages'].addEventListener('click', handleChatLogClick);
+ui['chat-messages'].addEventListener('keydown', event => {
+  if (event.key === 'Escape' && selectedChat) {
+    const article = selectedChat.article;
+    selectChat(undefined);
+    article.focus();
+    event.stopPropagation();
+  } else if ((event.key === 'Enter' || event.key === ' ') && event.target.matches?.('.chat-message')) {
+    event.preventDefault();
+    const record = chatRecords.get(event.target.dataset.id);
+    if (record && !record.deleted) selectChat(selectedChat === record ? undefined : record);
+  }
+});
+ui['chat-reply'].querySelector('button').addEventListener('click', () => {
+  clearCompose();
+  ui['chat-input'].focus();
+});
 
 function sendCaption(session, message) {
   if (session.channel?.readyState === 'open') session.channel.send(JSON.stringify(message));
@@ -898,10 +1209,15 @@ function connectChannel(session, channel) {
       if (message?.type === 'chat') {
         if (typeof message.text === 'string' && message.text.length <= maxChatLength && message.text.trim()) {
           const locale = Object.hasOwn(languages, message.locale) ? message.locale : session.remoteLocale;
-          addChatMessage(message.text.trim(), false, locale);
+          addChatMessage(message.text.trim(), false, locale, {
+            id: message.id,
+            replyTo: validChatId(message.replyTo) ? message.replyTo : undefined,
+          });
         }
         return;
       }
+      if (message?.type === 'chat-edit') return handleChatEdit(session, message);
+      if (message?.type === 'chat-delete') return handleChatDelete(message);
       if (!message || !Object.hasOwn(languages, message.locale)) return;
       if (message.type === 'language') {
         session.remoteLocale = message.locale;
@@ -1001,6 +1317,7 @@ function leave(message, state = 'idle') {
   ui.self.hidden = true;
   layoutPip();
   ui.history.replaceChildren();
+  resetChatState();
   ui['chat-messages'].replaceChildren();
   ui['chat-input'].value = '';
   setUnread(0);
@@ -1290,6 +1607,15 @@ function openSettings(open, focus) {
   document.body.classList.toggle('settings-open', open);
   ui['settings-backdrop'].hidden = !open;
   ui.settings.setAttribute('aria-expanded', String(open));
+  document.querySelector('.call').inert = open;
+  document.querySelector('.topbar').inert = open;
+  if (open) {
+    ui.sidebar.setAttribute('role', 'dialog');
+    ui.sidebar.setAttribute('aria-modal', 'true');
+  } else {
+    ui.sidebar.removeAttribute('role');
+    ui.sidebar.removeAttribute('aria-modal');
+  }
   if (open) ui['settings-close'].focus();
   else if (focus) ui.settings.focus();
 }
@@ -1332,7 +1658,7 @@ ui.fullscreen.addEventListener('click', () => {
 for (const type of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(type, updateFullscreen);
 ui.settings.addEventListener('click', () => openSettings(!document.body.classList.contains('settings-open')));
 ui['settings-close'].addEventListener('click', () => openSettings(false, true));
-ui['settings-backdrop'].addEventListener('click', () => openSettings(false));
+ui['settings-backdrop'].addEventListener('click', () => openSettings(false, true));
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.defaultPrevented || !call) return;
   if (document.body.classList.contains('settings-open')) openSettings(false, true);
@@ -1361,6 +1687,7 @@ if (globalThis.ResizeObserver) {
     layoutPip();
   }).observe(document.querySelector('.controls'));
   new ResizeObserver(() => root.setProperty('--overlay-h', (ui.overlay.hidden ? 0 : ui.overlay.offsetHeight) + 'px')).observe(ui.overlay);
+  new ResizeObserver(() => root.setProperty('--chat-h', ui['chat-panel'].offsetHeight + 'px')).observe(ui['chat-panel']);
 }
 // Mirror the self view only for front-facing (or unknown, i.e. webcam) cameras; the outgoing stream is never mirrored.
 const backCamera = /back|rear|environment/i;
@@ -1428,8 +1755,8 @@ function placePip(x, y, width, corner) {
   const handle = ui['pip-handle'];
   const facing = (corner[0] === 't' ? 'b' : 't') + (corner[1] === 'l' ? 'r' : 'l');
   handle.dataset.corner = facing;
-  handle.style.left = (facing[1] === 'l' ? x : x + width - 30) + 'px';
-  handle.style.top = (facing[0] === 't' ? y : y + width * 3 / 4 - 30) + 'px';
+  handle.style.left = (facing[1] === 'l' ? x : x + width - 44) + 'px';
+  handle.style.top = (facing[0] === 't' ? y : y + width * 3 / 4 - 44) + 'px';
 }
 
 function layoutPip() {
@@ -1517,6 +1844,16 @@ attachPip(ui.remote);
 {
   const handle = ui['pip-handle'];
   handle.setAttribute('aria-label', t('Resize preview'));
+  handle.addEventListener('keydown', event => {
+    const direction = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    const box = stageBox();
+    const max = Math.min(box.width * .5, box.height * .5 * 4 / 3);
+    pip.width = Math.max(80, Math.min(max, pipWidth(box) + direction * 16));
+    savePip();
+    layoutPip();
+  });
   let resize;
   handle.addEventListener('pointerdown', event => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;

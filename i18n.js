@@ -2,6 +2,26 @@
 const translations = `
 ChatLingua — Video calls with live translation|ChatLingua — Videollamadas con traducción en directo|ChatLingua — Appels vidéo avec traduction en direct|ChatLingua — Videochamadas com tradução em tempo real
 Interface language|Idioma de la interfaz|Langue de l’interface|Idioma da interface
+Caption example|Ejemplo de subtítulos|Exemple de sous-titres|Exemplo de legendas
+Skip to main content|Ir al contenido principal|Aller au contenu principal|Ir para o conteúdo principal
+{language}, translated online|{language}, traducido en línea|{language}, traduit en ligne|{language}, traduzido online
+Reply|Responder|Répondre|Responder
+Forward|Reenviar|Transférer|Encaminhar
+Edit|Editar|Modifier|Editar
+Delete|Eliminar|Supprimer|Excluir
+Save|Guardar|Enregistrer|Salvar
+edited|editado|modifié|editado
+Message actions|Acciones del mensaje|Actions du message|Ações da mensagem
+Cancel reply|Cancelar respuesta|Annuler la réponse|Cancelar resposta
+Cancel editing|Cancelar edición|Annuler la modification|Cancelar edição
+Editing message|Editando mensaje|Modification du message|Editando mensagem
+Message deleted|Mensaje eliminado|Message supprimé|Mensagem excluída
+Original message unavailable|Mensaje original no disponible|Message d’origine indisponible|Mensagem original indisponível
+Message copied|Mensaje copiado|Message copié|Mensagem copiada
+Could not forward this message.|No se pudo reenviar este mensaje.|Impossible de transférer ce message.|Não foi possível encaminhar esta mensagem.
+Delete this message for both of you?|¿Eliminar este mensaje para ambos?|Supprimer ce message pour vous deux ?|Excluir esta mensagem para ambos?
+Remove {name}?|¿Eliminar a {name}?|Supprimer {name} ?|Remover {name}?
+Shall we meet on Saturday?|¿Nos vemos el sábado?|On se retrouve samedi ?|Vamos nos encontrar no sábado?
 Automatic ({language})|Automático ({language})|Automatique ({language})|Automático ({language})
 Download Android app|Descargar app para Android|Télécharger l’application Android|Baixar app para Android
 Video call|Videollamada|Appel vidéo|Videochamada
