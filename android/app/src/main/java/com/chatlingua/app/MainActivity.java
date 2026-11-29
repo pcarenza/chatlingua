@@ -66,6 +66,8 @@ public final class MainActivity extends Activity {
     private static volatile MainActivity live;
     private static final int NOTIFICATION_PERMISSION = 2;
     private static final int STICKER_PICK = 3;
+    private static final int STICKER_FILES = 4;
+    private static final String STICKER_FOLDER = "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers";
     private final AtomicBoolean stickerImporting = new AtomicBoolean(false);
     private String[] pendingCall;
     private boolean pageLoaded;
@@ -211,6 +213,17 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == STICKER_FILES) {
+            List<Uri> uris = new ArrayList<>();
+            if (result == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {
+                    for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
+                } else if (data.getData() != null) uris.add(data.getData());
+            }
+            if (uris.isEmpty()) { stickerDone(0, "cancelled"); return; }
+            new Thread(() -> importStickerFiles(uris), "sticker-files").start();
+            return;
+        }
         if (code != STICKER_PICK) return;
         Uri tree = result == RESULT_OK && data != null ? data.getData() : null;
         if (tree == null) { stickerDone(0, "cancelled"); return; }
@@ -247,25 +260,44 @@ public final class MainActivity extends Activity {
                 continue;
             }
             if (!(name.toLowerCase(java.util.Locale.ROOT).endsWith(".webp") || "image/webp".equals(mime)) || size <= 0 || size > 1_000_000) continue;
-            byte[] bytes = new byte[0];
-            try (InputStream in = getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, e[0]))) {
-                if (in == null) continue;
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0 && out.size() <= 1_000_000) out.write(buf, 0, n);
-                bytes = out.toByteArray();
-            } catch (IOException | IllegalArgumentException | SecurityException ex) { continue; }
-            if (bytes.length < 12 || bytes.length > 1_000_000 || bytes[0] != 'R' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != 'F'
-                || bytes[8] != 'W' || bytes[9] != 'E' || bytes[10] != 'B' || bytes[11] != 'P') continue;
-            String js = "window.androidStickerFile?.(" + JSONObject.quote(Base64.encodeToString(bytes, Base64.NO_WRAP)) + ")";
-            CountDownLatch posted = new CountDownLatch(1);
-            runOnUiThread(() -> {
-                if (!isDestroyed()) web.evaluateJavascript(js, null);
-                posted.countDown();
-            });
-            try { posted.await(5, TimeUnit.SECONDS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return; }
-            count[0]++;
+            if (postSticker(DocumentsContract.buildDocumentUriUsingTree(tree, e[0]))) count[0]++;
+            if (Thread.currentThread().isInterrupted()) return;
+        }
+    }
+
+    // Reads one .webp document and hands it to the page. Returns false for anything that isn't a WebP of 1 MB or less.
+    private boolean postSticker(Uri uri) {
+        byte[] bytes;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return false;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0 && out.size() <= 1_000_000) out.write(buf, 0, n);
+            bytes = out.toByteArray();
+        } catch (IOException | IllegalArgumentException | SecurityException ex) { return false; }
+        if (bytes.length < 12 || bytes.length > 1_000_000 || bytes[0] != 'R' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != 'F'
+            || bytes[8] != 'W' || bytes[9] != 'E' || bytes[10] != 'B' || bytes[11] != 'P') return false;
+        String js = "window.androidStickerFile?.(" + JSONObject.quote(Base64.encodeToString(bytes, Base64.NO_WRAP)) + ")";
+        CountDownLatch posted = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            if (!isDestroyed()) web.evaluateJavascript(js, null);
+            posted.countDown();
+        });
+        try { posted.await(5, TimeUnit.SECONDS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return false; }
+        return true;
+    }
+
+    private void importStickerFiles(List<Uri> uris) {
+        int count = 0;
+        try {
+            for (Uri uri : uris) {
+                if (isDestroyed() || count >= 1000 || Thread.currentThread().isInterrupted()) break;
+                if (postSticker(uri)) count++;
+            }
+            stickerDone(count, count == 0 ? "empty" : "");
+        } catch (RuntimeException e) {
+            stickerDone(count, "failed");
         }
     }
 
@@ -485,6 +517,19 @@ public final class MainActivity extends Activity {
                         DocumentsContract.buildDocumentUri("com.android.externalstorage.documents",
                             "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers"));
                     startActivityForResult(pick, STICKER_PICK);
+                } catch (RuntimeException e) { stickerDone(0, "failed"); }
+            });
+        }
+        @JavascriptInterface public void pickStickerFiles() {
+            if (!stickerImporting.compareAndSet(false, true)) return;
+            runOnUiThread(() -> {
+                try {
+                    if (isDestroyed()) { stickerImporting.set(false); return; }
+                    Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        .putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                            DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", STICKER_FOLDER));
+                    startActivityForResult(pick, STICKER_FILES);
                 } catch (RuntimeException e) { stickerDone(0, "failed"); }
             });
         }

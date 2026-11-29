@@ -38,6 +38,10 @@ Original message unavailable|Mensaje original no disponible|Message d’origine 
 Message copied|Mensaje copiado|Message copié|Mensagem copiada
 Could not forward this message.|No se pudo reenviar este mensaje.|Impossible de transférer ce message.|Não foi possível encaminhar esta mensagem.
 Delete this message for both of you?|¿Eliminar este mensaje para ambos?|Supprimer ce message pour vous deux ?|Excluir esta mensagem para ambos?
+In the file picker, open Android › media › com.whatsapp › WhatsApp › Media › WhatsApp Stickers, then select your stickers.|En el selector de archivos, abre Android › media › com.whatsapp › WhatsApp › Media › WhatsApp Stickers y selecciona tus stickers.|Dans le sélecteur de fichiers, ouvrez Android › media › com.whatsapp › WhatsApp › Media › WhatsApp Stickers, puis sélectionnez vos stickers.|No seletor de arquivos, abra Android › media › com.whatsapp › WhatsApp › Media › WhatsApp Stickers e selecione suas figurinhas.
+No stickers found in those files.|No se encontraron stickers en esos archivos.|Aucun sticker trouvé dans ces fichiers.|Nenhuma figurinha encontrada nesses arquivos.
+1 sticker|1 sticker|1 sticker|1 figurinha
+Added 1 sticker|Se añadió 1 sticker|1 sticker ajouté|1 figurinha adicionada
 Remove {name}?|¿Eliminar a {name}?|Supprimer {name} ?|Remover {name}?
 Shall we meet on Saturday?|¿Nos vemos el sábado?|On se retrouve samedi ?|Vamos nos encontrar no sábado?
 Automatic ({language})|Automático ({language})|Automatique ({language})|Automático ({language})

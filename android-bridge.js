@@ -114,12 +114,14 @@ function finishStickerImport(current, result) {
   current.resolve(result);
 }
 
-export function androidStickerImport(onFile) {
-  if (typeof android?.importStickers !== 'function' || stickerImport) return Promise.resolve({ count: 0, error: 'failed' });
+// mode 'folder' imports a whole folder; 'files' lets the user pick individual stickers.
+export function androidStickerImport(onFile, mode = 'folder') {
+  const method = mode === 'files' ? 'pickStickerFiles' : 'importStickers';
+  if (typeof android?.[method] !== 'function' || stickerImport) return Promise.resolve({ count: 0, error: 'failed' });
   return new Promise(resolve => {
     const current = { onFile, resolve, pending: Promise.resolve() };
     current.timeout = setTimeout(() => finishStickerImport(current, { count: 0, error: 'failed' }), 600_000);
     stickerImport = current;
-    try { android.importStickers(); } catch { finishStickerImport(current, { count: 0, error: 'failed' }); }
+    try { android[method](); } catch { finishStickerImport(current, { count: 0, error: 'failed' }); }
   });
 }

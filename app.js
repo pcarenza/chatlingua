@@ -796,7 +796,7 @@ function selectChat(record) {
   if (record.fromSelf) {
     if (!record.sticker) actions.push(['Edit', editChat]);
     actions.push(['Delete', deleteChat]);
-  } else if (record.sticker && mobileStickers && record.blob) actions.push(['Save sticker', saveSticker]);
+  } else if (record.sticker && record.blob) actions.push(['Save sticker', saveSticker]);
   for (const [label, handler] of actions) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -1086,7 +1086,8 @@ ui['chat-reply'].querySelector('button').addEventListener('click', () => {
 });
 
 // ---- Stickers: local IndexedDB library, picker, and chunked transfer over the data channel ----
-const mobileStickers = Boolean(android) || matchMedia('(pointer: coarse)').matches;
+// Stickers work on every device; the WhatsApp folder hint is only useful in phone browsers.
+const phoneBrowser = !android && matchMedia('(pointer: coarse)').matches;
 const stickerMaxBytes = 1_000_000;
 const stickerMaxCount = 1000;
 const stickerChunkBytes = 4500;
@@ -1160,18 +1161,23 @@ function bytesBase64(bytes) {
 
 const stickerUi = {
   settings: get('sticker-settings'), count: get('sticker-count'), status: get('sticker-status'),
-  importButton: get('sticker-import'), importHint: get('sticker-import-hint'), add: get('sticker-add'),
+  importButton: get('sticker-import'), importHint: get('sticker-import-hint'), add: get('sticker-add'), fileHint: get('sticker-file-hint'),
   file: get('sticker-file'), clear: get('sticker-clear'), toggle: get('sticker-toggle'),
   picker: get('sticker-picker'), grid: get('sticker-grid'), empty: get('sticker-empty'),
 };
 const nativeStickerImport = typeof globalThis.ChatLinguaAndroid?.importStickers === 'function';
+const nativeStickerFiles = typeof globalThis.ChatLinguaAndroid?.pickStickerFiles === 'function';
 let stickerBusy = false;
 let pickerUrls = [];
 const stickerTransfers = new Map();
 
+function stickerCountText(count) {
+  return count === 1 ? t('1 sticker') : t('{count} stickers', { count });
+}
+
 async function refreshStickerCount() {
   try {
-    stickerUi.count.textContent = t('{count} stickers', { count: await countStickers() });
+    stickerUi.count.textContent = stickerCountText(await countStickers());
   } catch {
     stickerUi.count.textContent = '';
   }
@@ -1182,15 +1188,21 @@ function setStickerBusy(busy) {
   for (const button of [stickerUi.importButton, stickerUi.add, stickerUi.clear]) button.disabled = busy;
 }
 
-if (mobileStickers) {
+{
   stickerUi.settings.hidden = false;
   stickerUi.toggle.hidden = false;
   stickerUi.toggle.querySelector('.icon').innerHTML = icon('<circle cx="12" cy="12" r="9.5"/><path d="M8 14.5a5 5 0 0 0 8 0M9 9.5h.01M15 9.5h.01"/>');
   stickerUi.importButton.hidden = !nativeStickerImport;
   stickerUi.importHint.hidden = !nativeStickerImport;
+  // Older Android apps can't pick files from the page at all.
+  stickerUi.add.hidden = android && !nativeStickerFiles;
+  stickerUi.fileHint.hidden = !phoneBrowser;
+  // Phone browsers need a non-image type to open Files instead of Photos; desktops can filter to WebP.
+  if (!phoneBrowser) stickerUi.file.accept = 'image/webp,.webp';
   refreshStickerCount();
 
-  stickerUi.importButton.addEventListener('click', async () => {
+  stickerUi.importButton.addEventListener('click', () => nativeStickerImportRun('folder'));
+  async function nativeStickerImportRun(mode) {
     if (stickerBusy) return;
     setStickerBusy(true);
     stickerUi.status.textContent = t('Importing stickers…');
@@ -1200,18 +1212,19 @@ if (mobileStickers) {
         try {
           if (await addSticker(base64Bytes(base64)) === 'added') added++;
         } catch {}
-      });
+      }, mode);
       if (error === 'cancelled') stickerUi.status.textContent = t('Import cancelled.');
-      else if (error === 'empty' || (!error && !count)) stickerUi.status.textContent = t('No stickers found in that folder.');
+      else if (error === 'empty' || (!error && !count)) stickerUi.status.textContent = mode === 'files' ? t('No stickers found in those files.') : t('No stickers found in that folder.');
       else if (error) stickerUi.status.textContent = t('Could not import stickers.');
-      else stickerUi.status.textContent = t('Added {count} stickers', { count: added });
+      else stickerUi.status.textContent = (added === 1 ? t('Added 1 sticker') : t('Added {count} stickers', { count: added }));
     } catch {
       stickerUi.status.textContent = t('Could not import stickers.');
     }
     setStickerBusy(false);
     refreshStickerCount();
-  });
-  stickerUi.add.addEventListener('click', () => stickerUi.file.click());
+  }
+  // The Android WebView has no web file picker, so the app uses its own; browsers use the file input.
+  stickerUi.add.addEventListener('click', () => nativeStickerFiles ? nativeStickerImportRun('files') : stickerUi.file.click());
   stickerUi.file.addEventListener('change', async () => {
     const files = [...stickerUi.file.files];
     stickerUi.file.value = '';
@@ -1230,7 +1243,7 @@ if (mobileStickers) {
     } catch {
       failed = true;
     }
-    stickerUi.status.textContent = failed ? t('Could not import stickers.') : t('Added {count} stickers', { count: added });
+    stickerUi.status.textContent = failed ? t('Could not import stickers.') : (added === 1 ? t('Added 1 sticker') : t('Added {count} stickers', { count: added }));
     setStickerBusy(false);
     refreshStickerCount();
   });
