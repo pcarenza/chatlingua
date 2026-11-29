@@ -700,7 +700,7 @@ function setUnread(count) {
   document.title = count ? '(' + count + ') ' + baseTitle : baseTitle;
 }
 
-function openChat(open, focus) {
+function openChat(open, focus, focusInput = true) {
   ui['chat-panel'].hidden = !open;
   if (!open) closeStickerPicker();
   ui['chat-toggle'].setAttribute('aria-expanded', String(open));
@@ -709,7 +709,7 @@ function openChat(open, focus) {
     ui['chat-previews'].replaceChildren();
     ui['chat-messages'].scrollTop = ui['chat-messages'].scrollHeight;
     prepareChat();
-    ui['chat-input'].focus();
+    if (focusInput) ui['chat-input'].focus();
   } else if (focus) ui['chat-toggle'].focus();
 }
 
@@ -1981,6 +1981,95 @@ async function toggleCaptions() {
 
 ui['chat-toggle'].addEventListener('click', () => openChat(ui['chat-panel'].hidden));
 ui['chat-close'].addEventListener('click', () => openChat(false, true));
+
+// Phones: swipe the open chat to the right to put it aside, swipe left on the video to bring it back.
+{
+  const phone = matchMedia('(max-width: 760px) and (pointer: coarse)');
+  const panel = ui['chat-panel'];
+  const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // The chat is a drawer: it tracks the finger 1:1 in both directions, then settles open or shut by distance and speed.
+  const width = () => panel.offsetWidth || innerWidth;
+  const slide = (x, ms = 0) => {
+    panel.style.transition = ms && !reduced() ? `transform ${ms}ms cubic-bezier(.22, .9, .3, 1)` : 'none';
+    panel.style.transform = x ? `translateX(${x}px)` : '';
+  };
+  const settle = (open, velocity = 0) => {
+    const from = new DOMMatrix(getComputedStyle(panel).transform).m41;
+    const to = open ? 0 : width();
+    // Faster flicks finish faster, like a native drawer.
+    const ms = Math.round(Math.min(320, Math.max(140, Math.abs(to - from) / Math.max(.6, Math.abs(velocity)))));
+    slide(to, ms);
+    pull.hidden = true;
+    if (open) return;
+    setTimeout(() => {
+      openChat(false);
+      slide(0);
+      pull.hidden = !(call && phone.matches);
+    }, reduced() ? 0 : ms);
+  };
+
+  // Grab tab on the right edge while the chat is aside: drag it (or tap it) to pull the chat back.
+  const pull = document.createElement('button');
+  pull.type = 'button';
+  pull.className = 'chat-pull';
+  pull.hidden = true;
+  pull.setAttribute('aria-label', t('Show chat'));
+  pull.addEventListener('click', () => { if (!swipe) { openChat(true, false, false); slide(width()); requestAnimationFrame(() => settle(true)); } });
+  panel.parentElement.append(pull);
+  new MutationObserver(() => { if (!swipe) pull.hidden = !(call && phone.matches && panel.hidden && document.body.classList.contains('in-call')); })
+    .observe(panel, { attributes: true, attributeFilter: ['hidden'] });
+  new MutationObserver(() => { pull.hidden = !(call && phone.matches && panel.hidden && document.body.classList.contains('in-call')); })
+    .observe(document.body, { attributes: true, attributeFilter: ['class'] });
+
+  let swipe;
+  const start = (event, mode) => {
+    if (event.pointerType !== 'touch' || !phone.matches || !call || swipe) return;
+    swipe = { id: event.pointerId, mode, x: event.clientX, y: event.clientY, dx: 0, locked: false, samples: [[event.timeStamp, event.clientX]] };
+  };
+  panel.addEventListener('pointerdown', event => {
+    // Leave the text box, buttons and sticker grid alone so typing and tapping still work.
+    if (event.target.closest('input, textarea, button, .sticker-picker, .chat-actions')) return;
+    start(event, 'hide');
+  });
+  pull.addEventListener('pointerdown', event => start(event, 'show'));
+  ui.remote.closest('.stage').addEventListener('pointerdown', event => {
+    if (!panel.hidden || event.target.closest('.pip, .pip-handle, .chat-preview, button')) return;
+    start(event, 'show');
+  });
+  document.addEventListener('pointermove', event => {
+    if (!swipe || event.pointerId !== swipe.id) return;
+    const dx = event.clientX - swipe.x;
+    const dy = event.clientY - swipe.y;
+    if (!swipe.locked) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      // Mostly vertical movement is scrolling, not a swipe; so is a swipe the wrong way.
+      if (Math.abs(dx) < Math.abs(dy) * 1.2 || (swipe.mode === 'hide' ? dx < 0 : dx > 0)) { swipe = undefined; return; }
+      swipe.locked = true;
+      if (swipe.mode === 'show') { openChat(true, false, false); pull.hidden = true; }
+    }
+    event.preventDefault();
+    swipe.dx = dx;
+    swipe.samples.push([event.timeStamp, event.clientX]);
+    if (swipe.samples.length > 5) swipe.samples.shift();
+    const w = width();
+    slide(swipe.mode === 'hide' ? Math.min(w, Math.max(0, dx)) : Math.min(w, Math.max(0, w + dx)));
+  }, { passive: false });
+  // A cancelled touch (the browser took over the gesture) still settles from wherever the finger left the drawer.
+  const end = event => {
+    if (!swipe || event.pointerId !== swipe.id) return;
+    const { mode, dx, locked, samples } = swipe;
+    swipe = undefined;
+    if (!locked) return;
+    const [t0, x0] = samples[0];
+    const [t1, x1] = samples[samples.length - 1];
+    const velocity = (x1 - x0) / Math.max(1, t1 - t0); // px per ms, positive = rightwards
+    const w = width();
+    if (mode === 'hide') settle(!(velocity > .4 || (velocity > -.2 && dx > w / 3)), velocity);
+    else settle(velocity < -.4 || (velocity < .2 && -dx > w / 3), velocity);
+  };
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', end);
+}
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !ui['chat-panel'].hidden) setUnread(0); });
 
 function setInCall(active) {

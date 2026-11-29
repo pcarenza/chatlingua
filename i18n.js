@@ -42,6 +42,7 @@ In the file picker, open Android › media › com.whatsapp › WhatsApp › Med
 No stickers found in those files.|No se encontraron stickers en esos archivos.|Aucun sticker trouvé dans ces fichiers.|Nenhuma figurinha encontrada nesses arquivos.
 1 sticker|1 sticker|1 sticker|1 figurinha
 Added 1 sticker|Se añadió 1 sticker|1 sticker ajouté|1 figurinha adicionada
+Show chat|Mostrar chat|Afficher le chat|Mostrar chat
 Remove {name}?|¿Eliminar a {name}?|Supprimer {name} ?|Remover {name}?
 Shall we meet on Saturday?|¿Nos vemos el sábado?|On se retrouve samedi ?|Vamos nos encontrar no sábado?
 Automatic ({language})|Automático ({language})|Automatique ({language})|Automático ({language})

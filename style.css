@@ -394,3 +394,15 @@ body.in-call .hero-icon { background: #373c66; border-color: #777da9; }
 .chat-message:has(.chat-sticker) small { text-shadow: 0 1px 2px #000; }
 #sticker-settings button { margin-top: .5rem; }
 #sticker-settings button[hidden], #sticker-settings .hint[hidden] { display: none; }
+
+/* Phones: let sideways swipes reach the chat swipe handler; vertical scrolling stays with the browser. */
+@media (max-width: 760px) and (pointer: coarse) {
+  body.in-call .chat, body.in-call .chat *, body.in-call .stage, body.in-call .stage #remote:not(.pip), body.in-call .stage #self:not(.pip) { touch-action: pan-y; }
+}
+.chat-pull { display: none; }
+@media (max-width: 760px) and (pointer: coarse) {
+  /* Grab tab for pulling the chat drawer back in from the right edge. */
+  body.in-call .chat-pull:not([hidden]) { position: absolute; z-index: 5; right: 0; bottom: calc(var(--controls-h, 5.5rem) + 4rem); display: grid; place-items: center; width: 44px; height: 96px; min-width: 0; padding: 0; border: 0; border-radius: 14px 0 0 14px; background: #0b1415a6; touch-action: none; }
+  body.in-call .chat-pull::before { content: ''; width: 5px; height: 48px; border-radius: 3px; background: var(--accent); opacity: .85; }
+  body.in-call .chat { will-change: transform; }
+}
