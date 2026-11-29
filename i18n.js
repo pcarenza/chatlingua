@@ -5,6 +5,24 @@ Interface language|Idioma de la interfaz|Langue de l’interface|Idioma da inter
 Caption example|Ejemplo de subtítulos|Exemple de sous-titres|Exemplo de legendas
 Skip to main content|Ir al contenido principal|Aller au contenu principal|Ir para o conteúdo principal
 {language}, translated online|{language}, traducido en línea|{language}, traduit en ligne|{language}, traduzido online
+Stickers|Stickers|Stickers|Figurinhas
+Sticker|Sticker|Sticker|Figurinha
+{count} stickers|{count} stickers|{count} stickers|{count} figurinhas
+Import WhatsApp stickers|Importar stickers de WhatsApp|Importer les stickers WhatsApp|Importar figurinhas do WhatsApp
+Choose the WhatsApp Stickers folder, then tap Use this folder.|Elige la carpeta Stickers de WhatsApp y toca Usar esta carpeta.|Choisissez le dossier Stickers de WhatsApp, puis touchez Utiliser ce dossier.|Escolha a pasta Stickers do WhatsApp e toque em Usar esta pasta.
+Add sticker files|Añadir archivos de stickers|Ajouter des fichiers de stickers|Adicionar arquivos de figurinhas
+Remove all stickers|Eliminar todos los stickers|Supprimer tous les stickers|Remover todas as figurinhas
+Remove all stickers from this device?|¿Eliminar todos los stickers de este dispositivo?|Supprimer tous les stickers de cet appareil ?|Remover todas as figurinhas deste dispositivo?
+Importing stickers…|Importando stickers…|Importation des stickers…|Importando figurinhas…
+Added {count} stickers|Se añadieron {count} stickers|{count} stickers ajoutés|{count} figurinhas adicionadas
+No stickers found in that folder.|No se encontraron stickers en esa carpeta.|Aucun sticker trouvé dans ce dossier.|Nenhuma figurinha encontrada nessa pasta.
+Import cancelled.|Importación cancelada.|Importation annulée.|Importação cancelada.
+Could not import stickers.|No se pudieron importar los stickers.|Impossible d’importer les stickers.|Não foi possível importar as figurinhas.
+No stickers yet. Add them in Settings.|Aún no hay stickers. Añádelos en Ajustes.|Pas encore de stickers. Ajoutez-en dans les réglages.|Ainda não há figurinhas. Adicione-as nas Configurações.
+Sticker could not be received.|No se pudo recibir el sticker.|Impossible de recevoir le sticker.|Não foi possível receber a figurinha.
+Sticker could not be sent.|No se pudo enviar el sticker.|Impossible d’envoyer le sticker.|Não foi possível enviar a figurinha.
+Save sticker|Guardar sticker|Enregistrer le sticker|Salvar figurinha
+Sticker saved|Sticker guardado|Sticker enregistré|Figurinha salva
 Reply|Responder|Répondre|Responder
 Forward|Reenviar|Transférer|Encaminhar
 Edit|Editar|Modifier|Editar

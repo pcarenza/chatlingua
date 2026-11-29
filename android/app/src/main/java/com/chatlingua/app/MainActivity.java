@@ -8,9 +8,11 @@ import android.content.pm.PackageManager;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -33,12 +35,16 @@ import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     private static final String ORIGIN = BuildConfig.CHATLINGUA_ORIGIN;
@@ -59,6 +65,8 @@ public final class MainActivity extends Activity {
     private boolean routedAudio;
     private static volatile MainActivity live;
     private static final int NOTIFICATION_PERMISSION = 2;
+    private static final int STICKER_PICK = 3;
+    private final AtomicBoolean stickerImporting = new AtomicBoolean(false);
     private String[] pendingCall;
     private boolean pageLoaded;
     private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
@@ -192,6 +200,73 @@ public final class MainActivity extends Activity {
         String[] call = pendingCall;
         pendingCall = null;
         web.evaluateJavascript("window.chatlinguaCallAction?.(" + JSONObject.quote(call[0]) + "," + JSONObject.quote(call[1]) + ")", null);
+    }
+
+    private void stickerDone(int count, String error) {
+        runOnUiThread(() -> {
+            if (!isDestroyed()) web.evaluateJavascript("window.androidStickerImportDone?.(" + count + "," + JSONObject.quote(error) + ")", null);
+        });
+        stickerImporting.set(false);
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != STICKER_PICK) return;
+        Uri tree = result == RESULT_OK && data != null ? data.getData() : null;
+        if (tree == null) { stickerDone(0, "cancelled"); return; }
+        new Thread(() -> importStickers(tree), "sticker-import").start();
+    }
+
+    private void importStickers(Uri tree) {
+        int[] count = {0};
+        try {
+            String rootId = DocumentsContract.getTreeDocumentId(tree);
+            walkStickers(tree, rootId, 0, count);
+            stickerDone(count[0], count[0] == 0 ? "empty" : "");
+        } catch (IOException | RuntimeException e) {
+            stickerDone(count[0], "failed");
+        }
+    }
+
+    private void walkStickers(Uri tree, String parentId, int depth, int[] count) throws IOException {
+        if (isDestroyed() || count[0] >= 1000) return;
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId);
+        List<String[]> entries = new ArrayList<>();
+        try (Cursor c = getContentResolver().query(children, new String[] {
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE}, null, null, null)) {
+            if (c == null) throw new IOException("no cursor");
+            while (c.moveToNext()) entries.add(new String[] {c.getString(0), c.getString(1), c.getString(2), String.valueOf(c.getLong(3))});
+        }
+        for (String[] e : entries) {
+            if (isDestroyed() || count[0] >= 1000) return;
+            String name = e[1] == null ? "" : e[1], mime = e[2] == null ? "" : e[2];
+            long size = Long.parseLong(e[3]);
+            if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                if (depth < 3) walkStickers(tree, e[0], depth + 1, count);
+                continue;
+            }
+            if (!(name.toLowerCase(java.util.Locale.ROOT).endsWith(".webp") || "image/webp".equals(mime)) || size <= 0 || size > 1_000_000) continue;
+            byte[] bytes = new byte[0];
+            try (InputStream in = getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, e[0]))) {
+                if (in == null) continue;
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0 && out.size() <= 1_000_000) out.write(buf, 0, n);
+                bytes = out.toByteArray();
+            } catch (IOException | IllegalArgumentException | SecurityException ex) { continue; }
+            if (bytes.length < 12 || bytes.length > 1_000_000 || bytes[0] != 'R' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != 'F'
+                || bytes[8] != 'W' || bytes[9] != 'E' || bytes[10] != 'B' || bytes[11] != 'P') continue;
+            String js = "window.androidStickerFile?.(" + JSONObject.quote(Base64.encodeToString(bytes, Base64.NO_WRAP)) + ")";
+            CountDownLatch posted = new CountDownLatch(1);
+            runOnUiThread(() -> {
+                if (!isDestroyed()) web.evaluateJavascript(js, null);
+                posted.countDown();
+            });
+            try { posted.await(5, TimeUnit.SECONDS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return; }
+            count[0]++;
+        }
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
@@ -400,6 +475,18 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public void callEnded() {
             runOnUiThread(() -> { if (!isDestroyed() && (routedAudio || changedAudioMode)) clearAudioOutput(); });
+        }
+        @JavascriptInterface public void importStickers() {
+            if (!stickerImporting.compareAndSet(false, true)) return;
+            runOnUiThread(() -> {
+                try {
+                    if (isDestroyed()) { stickerImporting.set(false); return; }
+                    Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                        DocumentsContract.buildDocumentUri("com.android.externalstorage.documents",
+                            "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers"));
+                    startActivityForResult(pick, STICKER_PICK);
+                } catch (RuntimeException e) { stickerDone(0, "failed"); }
+            });
         }
         @JavascriptInterface public void share(String url) {
             if (!trusted(Uri.parse(url))) return;

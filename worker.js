@@ -180,7 +180,7 @@ export default {
       return new Response(body, { headers: {
         'Content-Type': asset.type + '; charset=utf-8',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
         'Referrer-Policy': 'no-referrer',
       } });
     }

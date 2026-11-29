@@ -377,3 +377,20 @@ body.in-call .hero-icon { background: #373c66; border-color: #777da9; }
 @media (prefers-reduced-motion: reduce) {
   .chat-message.flash { animation: none; outline: 2px solid var(--accent); }
 }
+
+/* Stickers */
+#sticker-toggle { flex: none; display: grid; place-items: center; width: 44px; min-width: 44px; min-height: 44px; padding: 0; }
+#sticker-toggle[hidden], .sticker-picker[hidden], .sticker-grid[hidden], .sticker-empty[hidden] { display: none; }
+#sticker-toggle .icon { display: grid; width: 24px; height: 24px; }
+#sticker-toggle .icon svg { width: 100%; height: 100%; }
+.sticker-picker { flex-shrink: 0; height: min(15rem, 30dvh); max-height: 40dvh; overflow-y: auto; overscroll-behavior: contain; margin-bottom: .5rem; padding: .5rem; border: 1px solid var(--line, #3c5052); border-radius: 12px; background: #0b1415; color: #fff; }
+.sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: .4rem; }
+.sticker-grid button { display: grid; place-items: center; min-width: 44px; min-height: 64px; padding: .15rem; background: #141f21; }
+.sticker-grid img { width: 100%; height: 64px; object-fit: contain; }
+.sticker-empty { display: grid; justify-items: start; gap: .5rem; }
+.sticker-empty p { margin: 0; }
+.chat-sticker { display: block; width: auto; height: auto; max-width: 140px; max-height: 140px; }
+.chat-message:has(.chat-sticker), body.in-call .chat-message:has(.chat-sticker), body.in-call .chat-message.from-self:has(.chat-sticker) { background: transparent; padding-inline: .2rem; }
+.chat-message:has(.chat-sticker) small { text-shadow: 0 1px 2px #000; }
+#sticker-settings button { margin-top: .5rem; }
+#sticker-settings button[hidden], #sticker-settings .hint[hidden] { display: none; }

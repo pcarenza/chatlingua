@@ -1,4 +1,4 @@
-import { androidRecognition, androidTranslator } from './android-bridge.js';
+import { androidRecognition, androidStickerImport, androidTranslator } from './android-bridge.js';
 import { localizeInterface } from './i18n.js';
 import { createRinger } from './ringer.js';
 
@@ -687,6 +687,8 @@ function updateChatAvailability() {
   ui['chat-send'].disabled = !ready || !ui['chat-input'].value.trim();
   ui['chat-status'].textContent = ready ? '' : t('Chat opens when your call connects.');
   ui['chat-status'].hidden = Boolean(ready);
+  get('sticker-toggle').disabled = !ready;
+  if (!ready) closeStickerPicker();
 }
 
 function setUnread(count) {
@@ -700,6 +702,7 @@ function setUnread(count) {
 
 function openChat(open, focus) {
   ui['chat-panel'].hidden = !open;
+  if (!open) closeStickerPicker();
   ui['chat-toggle'].setAttribute('aria-expanded', String(open));
   if (open) {
     setUnread(0);
@@ -756,7 +759,8 @@ function validChatId(id) {
 }
 
 function displayedText(record) {
-  return record.deleted ? t('Message deleted') : record.body.textContent;
+  if (record.deleted) return t('Message deleted');
+  return record.sticker ? t('Sticker') : record.body.textContent;
 }
 
 function snippet(text) {
@@ -788,8 +792,11 @@ function selectChat(record) {
   record.article.setAttribute('aria-pressed', 'true');
   chatBar.replaceChildren();
   chatBar.setAttribute('aria-label', t('Message actions'));
-  const actions = [['Reply', replyToChat], ['Forward', forwardChat]];
-  if (record.fromSelf) actions.push(['Edit', editChat], ['Delete', deleteChat]);
+  const actions = [['Reply', replyToChat], ['Forward', record.sticker ? forwardSticker : forwardChat]];
+  if (record.fromSelf) {
+    if (!record.sticker) actions.push(['Edit', editChat]);
+    actions.push(['Delete', deleteChat]);
+  } else if (record.sticker && mobileStickers && record.blob) actions.push(['Save sticker', saveSticker]);
   for (const [label, handler] of actions) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -803,6 +810,9 @@ function selectChat(record) {
 
 function resetChatState() {
   selectChat(undefined);
+  for (const record of chatRecords.values()) releaseSticker(record);
+  stickerTransfers.clear();
+  closeStickerPicker();
   chatRecords.clear();
   clearCompose();
   clearTimeout(statusTimer);
@@ -870,6 +880,7 @@ function markDeleted(record) {
   if (selectedChat === record) selectChat(undefined);
   if (compose?.id === record.id) clearCompose();
   record.deleted = true;
+  releaseSticker(record);
   record.article.classList.add('deleted');
   record.article.removeAttribute('tabindex');
   record.article.querySelector('.chat-quote')?.remove();
@@ -936,7 +947,9 @@ function addChatMessage(text, fromSelf, locale, options = {}) {
   body.textContent = text;
   let id = options.id;
   if (!validChatId(id) || chatRecords.has(id)) id = newChatId();
-  const record = { id, article: message, sender, body, fromSelf, text, locale, deleted: false, edited: false };
+  const sticker = Boolean(options.sticker);
+  if (sticker) body.textContent = t('Sticker');
+  const record = { id, article: message, sender, body, fromSelf, text, locale, deleted: false, edited: false, sticker };
   message.dataset.id = id;
   const quoted = options.replyTo && chatRecords.get(options.replyTo);
   if (options.replyTo) {
@@ -962,17 +975,19 @@ function addChatMessage(text, fromSelf, locale, options = {}) {
     call?.pendingChat.delete(oldest);
     if (selectedChat?.article === oldest) selectChat(undefined);
     if (compose?.id === oldest.dataset.id) clearCompose();
+    const oldRecord = chatRecords.get(oldest.dataset.id);
+    if (oldRecord) releaseSticker(oldRecord);
     chatRecords.delete(oldest.dataset.id);
     oldest.remove();
   }
-  if (!fromSelf && locale && call) {
+  if (!fromSelf && locale && call && !sticker) {
     call.pendingChat.set(message, { text, locale, sender, body });
     translatePendingChat(call);
   }
   if (fromSelf || atBottom) log.scrollTop = log.scrollHeight;
   if (!fromSelf && (ui['chat-panel'].hidden || document.hidden)) setUnread(unreadChat + 1);
   if (!fromSelf && ui['chat-panel'].hidden) {
-    const preview = showChatPreview(body.textContent);
+    const preview = showChatPreview(sticker ? t('Sticker') : body.textContent);
     const entry = call?.pendingChat.get(message);
     if (entry) entry.preview = preview;
   }
@@ -1069,6 +1084,363 @@ ui['chat-reply'].querySelector('button').addEventListener('click', () => {
   clearCompose();
   ui['chat-input'].focus();
 });
+
+// ---- Stickers: local IndexedDB library, picker, and chunked transfer over the data channel ----
+const mobileStickers = Boolean(android) || matchMedia('(pointer: coarse)').matches;
+const stickerMaxBytes = 1_000_000;
+const stickerMaxCount = 1000;
+const stickerChunkBytes = 4500;
+const stickerMaxChunks = 224;
+let stickerDbPromise;
+
+function stickerDb() {
+  stickerDbPromise ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open('chatlingua-stickers', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('stickers', { keyPath: 'hash' });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  stickerDbPromise.catch(() => { stickerDbPromise = undefined; });
+  return stickerDbPromise;
+}
+
+function stickerRequest(mode, work) {
+  return stickerDb().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction('stickers', mode);
+    let result;
+    work(tx.objectStore('stickers'), value => { result = value; });
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  }));
+}
+
+function validWebp(bytes) {
+  const ascii = (start, text) => [...text].every((char, i) => bytes[start + i] === char.charCodeAt(0));
+  return bytes.length >= 12 && bytes.length <= stickerMaxBytes && ascii(0, 'RIFF') && ascii(8, 'WEBP');
+}
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// Resolves 'added', 'duplicate', 'full' or 'invalid'.
+async function addSticker(bytes) {
+  if (!validWebp(bytes)) return 'invalid';
+  const hash = await sha256Hex(bytes);
+  const blob = new Blob([bytes], { type: 'image/webp' });
+  return stickerRequest('readwrite', (store, done) => {
+    store.get(hash).onsuccess = found => {
+      if (found.target.result) return done('duplicate');
+      store.count().onsuccess = counted => {
+        if (counted.target.result >= stickerMaxCount) return done('full');
+        store.put({ hash, blob, added: Date.now() });
+        done('added');
+      };
+    };
+  });
+}
+
+const countStickers = () => stickerRequest('readonly', (store, done) => { store.count().onsuccess = event => done(event.target.result); });
+const allStickers = () => stickerRequest('readonly', (store, done) => { store.getAll().onsuccess = event => done(event.target.result); });
+const clearStickers = () => stickerRequest('readwrite', store => { store.clear(); });
+
+function base64Bytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function bytesBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x2000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x2000));
+  return btoa(binary);
+}
+
+const stickerUi = {
+  settings: get('sticker-settings'), count: get('sticker-count'), status: get('sticker-status'),
+  importButton: get('sticker-import'), importHint: get('sticker-import-hint'), add: get('sticker-add'),
+  file: get('sticker-file'), clear: get('sticker-clear'), toggle: get('sticker-toggle'),
+  picker: get('sticker-picker'), grid: get('sticker-grid'), empty: get('sticker-empty'),
+};
+const nativeStickerImport = typeof globalThis.ChatLinguaAndroid?.importStickers === 'function';
+let stickerBusy = false;
+let pickerUrls = [];
+const stickerTransfers = new Map();
+
+async function refreshStickerCount() {
+  try {
+    stickerUi.count.textContent = t('{count} stickers', { count: await countStickers() });
+  } catch {
+    stickerUi.count.textContent = '';
+  }
+}
+
+function setStickerBusy(busy) {
+  stickerBusy = busy;
+  for (const button of [stickerUi.importButton, stickerUi.add, stickerUi.clear]) button.disabled = busy;
+}
+
+if (mobileStickers) {
+  stickerUi.settings.hidden = false;
+  stickerUi.toggle.hidden = false;
+  stickerUi.toggle.querySelector('.icon').innerHTML = icon('<circle cx="12" cy="12" r="9.5"/><path d="M8 14.5a5 5 0 0 0 8 0M9 9.5h.01M15 9.5h.01"/>');
+  stickerUi.importButton.hidden = !nativeStickerImport;
+  stickerUi.importHint.hidden = !nativeStickerImport;
+  refreshStickerCount();
+
+  stickerUi.importButton.addEventListener('click', async () => {
+    if (stickerBusy) return;
+    setStickerBusy(true);
+    stickerUi.status.textContent = t('Importing stickers…');
+    let added = 0;
+    try {
+      const { count, error } = await androidStickerImport(async base64 => {
+        try {
+          if (await addSticker(base64Bytes(base64)) === 'added') added++;
+        } catch {}
+      });
+      if (error === 'cancelled') stickerUi.status.textContent = t('Import cancelled.');
+      else if (error === 'empty' || (!error && !count)) stickerUi.status.textContent = t('No stickers found in that folder.');
+      else if (error) stickerUi.status.textContent = t('Could not import stickers.');
+      else stickerUi.status.textContent = t('Added {count} stickers', { count: added });
+    } catch {
+      stickerUi.status.textContent = t('Could not import stickers.');
+    }
+    setStickerBusy(false);
+    refreshStickerCount();
+  });
+  stickerUi.add.addEventListener('click', () => stickerUi.file.click());
+  stickerUi.file.addEventListener('change', async () => {
+    const files = [...stickerUi.file.files];
+    stickerUi.file.value = '';
+    if (!files.length || stickerBusy) return;
+    setStickerBusy(true);
+    stickerUi.status.textContent = t('Importing stickers…');
+    let added = 0;
+    let failed = false;
+    try {
+      for (const file of files) {
+        if (file.size > stickerMaxBytes) continue;
+        const result = await addSticker(new Uint8Array(await file.arrayBuffer()));
+        if (result === 'added') added++;
+        if (result === 'full') break;
+      }
+    } catch {
+      failed = true;
+    }
+    stickerUi.status.textContent = failed ? t('Could not import stickers.') : t('Added {count} stickers', { count: added });
+    setStickerBusy(false);
+    refreshStickerCount();
+  });
+  stickerUi.clear.addEventListener('click', async () => {
+    if (stickerBusy || !window.confirm(t('Remove all stickers from this device?'))) return;
+    try { await clearStickers(); } catch {}
+    stickerUi.status.textContent = '';
+    refreshStickerCount();
+  });
+}
+
+function stickerPickerOpen() {
+  return !stickerUi.picker.hidden;
+}
+
+function closeStickerPicker(focus) {
+  stickerUi.picker.hidden = true;
+  stickerUi.toggle.setAttribute('aria-expanded', 'false');
+  stickerUi.grid.replaceChildren();
+  for (const url of pickerUrls) URL.revokeObjectURL(url);
+  pickerUrls = [];
+  if (focus) stickerUi.toggle.focus();
+}
+
+async function openStickerPicker() {
+  stickerUi.picker.hidden = false;
+  stickerUi.toggle.setAttribute('aria-expanded', 'true');
+  let stickers = [];
+  try { stickers = await allStickers(); } catch {}
+  if (!stickerPickerOpen()) return;
+  stickers.sort((a, b) => b.added - a.added);
+  stickerUi.empty.hidden = stickers.length > 0;
+  stickerUi.grid.hidden = stickers.length === 0;
+  const buttons = stickers.map(sticker => {
+    const url = URL.createObjectURL(sticker.blob);
+    pickerUrls.push(url);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('aria-label', t('Sticker'));
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = '';
+    image.decoding = 'async';
+    button.append(image);
+    button.addEventListener('click', () => {
+      closeStickerPicker();
+      sendSticker(sticker);
+    });
+    return button;
+  });
+  stickerUi.grid.replaceChildren(...buttons);
+  (buttons[0] || get('sticker-open-settings')).focus();
+}
+
+stickerUi.toggle.addEventListener('click', () => {
+  if (stickerPickerOpen()) closeStickerPicker(true);
+  else openStickerPicker();
+});
+get('sticker-open-settings').addEventListener('click', () => {
+  closeStickerPicker();
+  openSettings(true);
+});
+
+function setStickerImage(record, blob) {
+  if (record.deleted) return;
+  record.blob = blob;
+  record.url = URL.createObjectURL(blob);
+  const image = document.createElement('img');
+  image.className = 'chat-sticker';
+  image.alt = t('Sticker');
+  image.src = record.url;
+  record.body.replaceChildren(image);
+  const log = ui['chat-messages'];
+  if (record.fromSelf || log.scrollHeight - log.scrollTop - log.clientHeight < 200) {
+    image.addEventListener('load', () => { log.scrollTop = log.scrollHeight; }, { once: true });
+  }
+}
+
+function releaseSticker(record) {
+  if (record.url) URL.revokeObjectURL(record.url);
+  record.url = undefined;
+  record.blob = undefined;
+  const transfer = stickerTransfers.get(record.id);
+  if (transfer) {
+    clearTimeout(transfer.timer);
+    stickerTransfers.delete(record.id);
+  }
+}
+
+async function waitForDrain(channel) {
+  channel.bufferedAmountLowThreshold = 256_000;
+  while (channel.bufferedAmount > 1_000_000) {
+    if (channel.readyState !== 'open') throw new Error('closed');
+    await new Promise(resolve => {
+      const done = () => {
+        channel.removeEventListener('bufferedamountlow', done);
+        channel.removeEventListener('close', done);
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, 2000);
+      channel.addEventListener('bufferedamountlow', done);
+      channel.addEventListener('close', done);
+    });
+  }
+}
+
+async function sendSticker(sticker) {
+  const channel = call?.channel;
+  if (channel?.readyState !== 'open') return;
+  const id = newChatId();
+  const replyTo = compose?.mode === 'reply' && chatRecords.has(compose.id) ? compose.id : undefined;
+  try {
+    const bytes = new Uint8Array(await sticker.blob.arrayBuffer());
+    if (!validWebp(bytes) || channel.readyState !== 'open') throw new Error('invalid');
+    const header = { type: 'sticker', id, hash: sticker.hash, size: bytes.length };
+    if (replyTo) header.replyTo = replyTo;
+    channel.send(JSON.stringify(header));
+    addChatMessage('', true, undefined, { id, replyTo, sticker: true });
+    setStickerImage(chatRecords.get(id), sticker.blob);
+    if (compose?.mode === 'reply') clearCompose();
+    let count = 0;
+    for (let offset = 0; offset < bytes.length; offset += stickerChunkBytes, count++) {
+      await waitForDrain(channel);
+      channel.send(JSON.stringify({ type: 'sticker-chunk', id, index: count, data: bytesBase64(bytes.subarray(offset, offset + stickerChunkBytes)) }));
+    }
+    channel.send(JSON.stringify({ type: 'sticker-end', id, count }));
+  } catch {
+    flashChatStatus(t('Sticker could not be sent.'));
+  }
+}
+
+function failSticker(id) {
+  const transfer = stickerTransfers.get(id);
+  if (!transfer) return;
+  stickerTransfers.delete(id);
+  clearTimeout(transfer.timer);
+  if (!transfer.record.deleted) transfer.record.body.textContent = t('Sticker could not be received.');
+}
+
+function handleStickerMessage(message) {
+  const id = message.id;
+  if (!validChatId(id)) return;
+  if (message.type === 'sticker') {
+    if (chatRecords.has(id) || stickerTransfers.has(id) || stickerTransfers.size >= 8) return;
+    if (typeof message.hash !== 'string' || !/^[0-9a-f]{64}$/.test(message.hash)) return;
+    if (!Number.isInteger(message.size) || message.size < 12 || message.size > stickerMaxBytes) return;
+    addChatMessage('', false, undefined, { id, replyTo: validChatId(message.replyTo) ? message.replyTo : undefined, sticker: true });
+    const record = chatRecords.get(id);
+    const timer = setTimeout(() => failSticker(id), 30_000);
+    stickerTransfers.set(id, { record, size: message.size, chunks: [], received: 0, timer });
+    return;
+  }
+  const transfer = stickerTransfers.get(id);
+  if (!transfer) return;
+  try {
+    if (message.type === 'sticker-chunk') {
+      const { index, data } = message;
+      if (!Number.isInteger(index) || index < 0 || index >= stickerMaxChunks || transfer.chunks[index]) throw new Error('bad chunk');
+      if (typeof data !== 'string' || data.length > 6000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error('bad data');
+      const bytes = base64Bytes(data);
+      transfer.received += bytes.length;
+      if (transfer.received > transfer.size) throw new Error('too large');
+      transfer.chunks[index] = bytes;
+    } else if (message.type === 'sticker-end') {
+      const { count } = message;
+      if (!Number.isInteger(count) || count < 1 || count > stickerMaxChunks) throw new Error('bad count');
+      const parts = Array.from({ length: count }, (_, i) => transfer.chunks[i]);
+      if (parts.some(part => !part) || transfer.chunks.length !== count || transfer.received !== transfer.size) throw new Error('incomplete');
+      const bytes = new Uint8Array(transfer.size);
+      let offset = 0;
+      for (const part of parts) { bytes.set(part, offset); offset += part.length; }
+      if (!validWebp(bytes)) throw new Error('not webp');
+      stickerTransfers.delete(id);
+      clearTimeout(transfer.timer);
+      setStickerImage(transfer.record, new Blob([bytes], { type: 'image/webp' }));
+    }
+  } catch {
+    failSticker(id);
+  }
+}
+
+async function saveSticker(record) {
+  selectChat(undefined);
+  if (!record.blob) return flashChatStatus(t('Could not import stickers.'));
+  try {
+    const result = await addSticker(new Uint8Array(await record.blob.arrayBuffer()));
+    if (result === 'full' || result === 'invalid') throw new Error(result);
+    flashChatStatus(t('Sticker saved'));
+    refreshStickerCount();
+  } catch {
+    flashChatStatus(t('Could not import stickers.'));
+  }
+}
+
+async function forwardSticker(record) {
+  selectChat(undefined);
+  if (record.blob && navigator.canShare) {
+    const file = new File([record.blob], 'sticker.webp', { type: 'image/webp' });
+    if (navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] });
+        return;
+      } catch (error) {
+        if (error?.name === 'AbortError') return;
+      }
+    }
+  }
+  flashChatStatus(t('Could not forward this message.'));
+}
 
 function sendCaption(session, message) {
   if (session.channel?.readyState === 'open') session.channel.send(JSON.stringify(message));
@@ -1204,6 +1576,10 @@ function connectChannel(session, channel) {
       const message = JSON.parse(event.data);
       if (typeof message?.type === 'string' && message.type.startsWith('contact-')) {
         handleContactMessage(session, message);
+        return;
+      }
+      if (message?.type === 'sticker' || message?.type === 'sticker-chunk' || message?.type === 'sticker-end') {
+        handleStickerMessage(message);
         return;
       }
       if (message?.type === 'chat') {
@@ -1662,6 +2038,7 @@ ui['settings-backdrop'].addEventListener('click', () => openSettings(false, true
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.defaultPrevented || !call) return;
   if (document.body.classList.contains('settings-open')) openSettings(false, true);
+  else if (stickerPickerOpen()) closeStickerPicker(true);
   else if (!ui['chat-panel'].hidden) openChat(false, true);
 });
 for (const video of [ui.remote, ui.local]) {

@@ -95,3 +95,31 @@ export function androidRecognition(stream, locale, callbacks) {
     },
   };
 }
+
+let stickerImport;
+globalThis.androidStickerFile = base64 => {
+  if (!stickerImport || typeof base64 !== 'string') return;
+  try { stickerImport.pending = stickerImport.pending.then(() => stickerImport?.onFile(base64)).catch(() => {}); } catch {}
+};
+globalThis.androidStickerImportDone = (count, error) => {
+  const current = stickerImport;
+  if (!current) return;
+  current.pending.then(() => finishStickerImport(current, { count: Number(count) || 0, error: String(error || '') }));
+};
+
+function finishStickerImport(current, result) {
+  if (stickerImport !== current) return;
+  stickerImport = undefined;
+  clearTimeout(current.timeout);
+  current.resolve(result);
+}
+
+export function androidStickerImport(onFile) {
+  if (typeof android?.importStickers !== 'function' || stickerImport) return Promise.resolve({ count: 0, error: 'failed' });
+  return new Promise(resolve => {
+    const current = { onFile, resolve, pending: Promise.resolve() };
+    current.timeout = setTimeout(() => finishStickerImport(current, { count: 0, error: 'failed' }), 600_000);
+    stickerImport = current;
+    try { android.importStickers(); } catch { finishStickerImport(current, { count: 0, error: 'failed' }); }
+  });
+}

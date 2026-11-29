@@ -84,7 +84,12 @@
           <p id="chat-status" role="status">Chat opens when your call connects.</p>
           <div id="chat-messages" role="log" aria-label="Chat messages" tabindex="0"></div>
           <div id="chat-reply" class="chat-reply" hidden><div class="reply-text"><strong class="reply-label"></strong><span class="reply-snippet" dir="auto"></span></div><button type="button" aria-label="Cancel reply">×</button></div>
+          <div id="sticker-picker" class="sticker-picker" role="dialog" aria-label="Stickers" hidden>
+            <div id="sticker-grid" class="sticker-grid"></div>
+            <div id="sticker-empty" class="sticker-empty" hidden><p>No stickers yet. Add them in Settings.</p><button id="sticker-open-settings" type="button">Settings</button></div>
+          </div>
           <form id="chat-form">
+            <button id="sticker-toggle" type="button" aria-label="Stickers" aria-expanded="false" aria-controls="sticker-picker" hidden><span class="icon"></span></button>
             <label for="chat-input" class="visually-hidden">Message</label>
             <input id="chat-input" name="message" type="text" placeholder="Write a message" maxlength="1000" autocomplete="off" enterkeyhint="send" disabled>
             <button id="chat-send" type="submit" disabled>Send</button>
@@ -125,6 +130,16 @@
           <p id="mic-hint" class="hint" hidden>Captions use your system default microphone.</p>
           <label>Camera <select id="camera-device"></select></label>
           <label id="speaker-device-label">Speaker <select id="speaker-device"></select></label>
+        </section>
+        <section id="sticker-settings" class="settings stickers" aria-labelledby="sticker-title" hidden>
+          <h2 id="sticker-title">Stickers</h2>
+          <p id="sticker-count" class="hint"></p>
+          <button id="sticker-import" type="button" hidden>Import WhatsApp stickers</button>
+          <p id="sticker-import-hint" class="hint" hidden>Choose the WhatsApp Stickers folder, then tap Use this folder.</p>
+          <button id="sticker-add" type="button">Add sticker files</button>
+          <input id="sticker-file" type="file" accept="image/webp" multiple hidden>
+          <button id="sticker-clear" type="button">Remove all stickers</button>
+          <p id="sticker-status" class="hint" role="status"></p>
         </section>
         <section class="transcript" aria-label="Caption history">
           <h2>Live captions</h2>
