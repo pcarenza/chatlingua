@@ -96,6 +96,36 @@ export function androidRecognition(stream, locale, callbacks) {
   };
 }
 
+// Spoken translations in the Android app, shaped like the small part of speechSynthesis that app.js uses.
+const speaking = new Map();
+globalThis.androidSpeakStart = id => speaking.get(id)?.onstart?.();
+globalThis.androidSpeakEnd = id => {
+  const utterance = speaking.get(id);
+  speaking.delete(id);
+  utterance?.onend?.();
+};
+// The phone has no speech engine: finish everything that was waiting to be spoken.
+globalThis.androidSpeakUnavailable = () => {
+  const pending = [...speaking.values()];
+  speaking.clear();
+  for (const utterance of pending) utterance.onend?.();
+};
+export const androidVoice = typeof android?.speak === 'function' ? {
+  get speaking() { return speaking.size > 0; },
+  speak(utterance) {
+    const id = ++nextId;
+    speaking.set(id, utterance);
+    android.speak(id, utterance.text, utterance.lang || '', utterance.rate || 1);
+  },
+  cancel() {
+    const pending = [...speaking.values()];
+    speaking.clear();
+    android.stopSpeaking();
+    for (const utterance of pending) utterance.onend?.();
+  },
+  getVoices: () => [],
+} : undefined;
+
 let stickerImport;
 globalThis.androidStickerFile = base64 => {
   if (!stickerImport || typeof base64 !== 'string') return;

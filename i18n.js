@@ -43,6 +43,12 @@ No stickers found in those files.|No se encontraron stickers en esos archivos.|A
 1 sticker|1 sticker|1 sticker|1 figurinha
 Added 1 sticker|Se añadió 1 sticker|1 sticker ajouté|1 figurinha adicionada
 Show chat|Mostrar chat|Afficher le chat|Mostrar chat
+Speak translations aloud|Leer las traducciones en voz alta|Lire les traductions à voix haute|Ler as traduções em voz alta
+Partner’s voice while speaking|Voz de tu pareja mientras habla|Voix du partenaire pendant la lecture|Voz do parceiro durante a leitura
+Quieter|Más baja|Plus faible|Mais baixa
+Muted|Silenciada|Coupée|Sem som
+Unchanged|Sin cambios|Inchangée|Sem alteração
+Uses your device’s voice. Headphones work best.|Usa la voz de tu dispositivo. Funciona mejor con auriculares.|Utilise la voix de votre appareil. Fonctionne mieux avec un casque.|Usa a voz do seu dispositivo. Funciona melhor com fones de ouvido.
 Remove {name}?|¿Eliminar a {name}?|Supprimer {name} ?|Remover {name}?
 Shall we meet on Saturday?|¿Nos vemos el sábado?|On se retrouve samedi ?|Vamos nos encontrar no sábado?
 Automatic ({language})|Automático ({language})|Automatique ({language})|Automático ({language})

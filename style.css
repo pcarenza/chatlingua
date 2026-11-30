@@ -406,3 +406,8 @@ body.in-call .hero-icon { background: #373c66; border-color: #777da9; }
   body.in-call .chat-pull::before { content: ''; width: 5px; height: 48px; border-radius: 3px; background: var(--accent); opacity: .85; }
   body.in-call .chat { will-change: transform; }
 }
+
+/* Spoken translations settings */
+.settings label.check { display: flex; align-items: center; gap: .6rem; min-height: 44px; }
+.settings label.check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+#voice-settings[hidden] { display: none; }

@@ -1,4 +1,4 @@
-import { androidRecognition, androidStickerImport, androidTranslator } from './android-bridge.js';
+import { androidRecognition, androidStickerImport, androidTranslator, androidVoice } from './android-bridge.js';
 import { localizeInterface } from './i18n.js';
 import { createRinger } from './ringer.js';
 
@@ -40,8 +40,23 @@ for (const [locale, label] of Object.entries(languages)) {
   for (const select of [ui.spoken, ui.source, ui.target]) select.add(new Option(label, locale));
 }
 const invited = new URL(location.href).searchParams.get('room');
-ui.spoken.value = ui.target.value = invited ? 'es-ES' : 'en-US';
-ui.source.value = invited ? 'en-US' : 'es-ES';
+// Each device remembers the languages last chosen on it. A new device starts from its own system language.
+// (Joining by invite used to assume Spanish, which made Android captions listen for the wrong language.)
+{
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem('chatlingua-languages') || 'null'); } catch {}
+  const known = value => typeof value === 'string' && Object.hasOwn(languages, value);
+  const system = navigator.language || 'en-US';
+  const device = Object.keys(languages).find(locale => locale.toLowerCase() === system.toLowerCase())
+    || Object.keys(languages).find(locale => locale.split('-')[0] === system.split('-')[0].toLowerCase()) || 'en-US';
+  ui.spoken.value = known(saved?.spoken) ? saved.spoken : device;
+  ui.target.value = known(saved?.target) ? saved.target : ui.spoken.value;
+  ui.source.value = known(saved?.source) ? saved.source : (ui.spoken.value === 'en-US' ? 'es-ES' : 'en-US');
+  const remember = () => {
+    try { localStorage.setItem('chatlingua-languages', JSON.stringify({ spoken: ui.spoken.value, source: ui.source.value, target: ui.target.value })); } catch {}
+  };
+  for (const select of [ui.spoken, ui.source, ui.target]) select.addEventListener('change', remember);
+}
 let call;
 let captionSession;
 let inviteId = invited;
@@ -590,11 +605,19 @@ function getTranslator(session, source, target) {
       let translator;
       if (android) translator = await androidTranslator(source, target);
       else {
+        // A language-pack download can hang; after 10s give up on it and translate on the server instead.
+        const abort = new AbortController();
+        const timer = setTimeout(() => abort.abort(), 10_000);
         try {
-          translator = await globalThis.Translator.create({ sourceLanguage: source, targetLanguage: target });
+          translator = await Promise.race([
+            globalThis.Translator.create({ sourceLanguage: source, targetLanguage: target, signal: abort.signal }),
+            new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(new Error('timeout')))),
+          ]);
         } catch {
-          // No on-device translator (mobile browsers, Safari): translate on the server instead.
+          // No on-device translator (mobile browsers, Safari) or it stalled: translate on the server instead.
           translator = serverTranslator(source, target);
+        } finally {
+          clearTimeout(timer);
         }
       }
       if (call !== session || session.translation !== model) {
@@ -1806,6 +1829,7 @@ function captionStatus(message) {
 
 function stopCaptions(message = t('Turn on captions during the call.')) {
   const current = captionSession;
+  stopSpeaking();
   captionSession = undefined;
   updateMicHint();
   if (current?.recognition?.destroy) current.recognition.destroy();
@@ -1817,6 +1841,86 @@ function stopCaptions(message = t('Turn on captions during the call.')) {
   captionStatus(message);
 }
 
+// ---- Spoken translations: the device's own voice reads translated captions aloud ----
+const voice = {
+  // The Android app speaks through Android's own voice. Its WebView's speechSynthesis exists but never speaks, so never use it there.
+  synth: androidVoice || (android ? undefined : globalThis.speechSynthesis),
+  pending: 0,
+  quietUntil: 0,
+  enabled: () => get('speak-captions').checked,
+};
+let voices = [];
+function loadVoices() { voices = voice.synth?.getVoices() || []; }
+if (voice.synth) {
+  get('voice-settings').hidden = false;
+  loadVoices();
+  voice.synth.addEventListener?.('voiceschanged', loadVoices);
+  try {
+    get('speak-captions').checked = localStorage.getItem('chatlingua-speak') === '1';
+    const duck = localStorage.getItem('chatlingua-speak-duck');
+    if (duck !== null && [...get('speak-duck').options].some(o => o.value === duck)) get('speak-duck').value = duck;
+  } catch {}
+  get('speak-captions').addEventListener('change', event => {
+    try { localStorage.setItem('chatlingua-speak', event.target.checked ? '1' : '0'); } catch {}
+    if (!event.target.checked) stopSpeaking();
+  });
+  get('speak-duck').addEventListener('change', event => {
+    try { localStorage.setItem('chatlingua-speak-duck', event.target.value); } catch {}
+  });
+}
+
+function bestVoice(locale) {
+  const lang = locale.split('-')[0];
+  const matches = voices.filter(v => v.lang.replace('_', '-').toLowerCase().startsWith(lang));
+  const exact = matches.filter(v => v.lang.replace('_', '-').toLowerCase() === locale.toLowerCase());
+  const pool = exact.length ? exact : matches;
+  // Prefer the nicer neural/network voices when the device has them.
+  return pool.find(v => /natural|neural|google|premium|enhanced/i.test(v.name)) || pool.find(v => v.localService) || pool[0];
+}
+
+function setPartnerVolume(level) {
+  ui.remote.volume = Math.max(0, Math.min(1, level));
+}
+
+function stopSpeaking() {
+  voice.synth?.cancel();
+  voice.pending = 0;
+  setPartnerVolume(1);
+}
+
+function speakCaption(text, locale) {
+  if (!voice.synth || !voice.enabled() || !text.trim()) return;
+  // Falling behind: drop what's queued and read the newest phrase.
+  if (voice.pending >= 2) { voice.synth.cancel(); voice.pending = 0; setPartnerVolume(1); }
+  const utterance = androidVoice ? { text } : new SpeechSynthesisUtterance(text);
+  utterance.lang = locale;
+  const chosen = bestVoice(locale);
+  if (chosen) utterance.voice = chosen;
+  utterance.rate = 1.05;
+  voice.pending++;
+  utterance.onstart = () => setPartnerVolume(Number(get('speak-duck').value));
+  let finished = false;
+  // If the device never reports the end of speech, give up after a generous time so captions and volume recover.
+  const deadline = setTimeout(() => done(), 4000 + text.length * 100);
+  const done = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(deadline);
+    voice.pending = Math.max(0, voice.pending - 1);
+    // Keep ignoring your own microphone briefly so the tail of the voice isn't captioned.
+    voice.quietUntil = Date.now() + 700;
+    if (!voice.pending) setPartnerVolume(1);
+  };
+  utterance.onend = done;
+  utterance.onerror = done;
+  voice.synth.speak(utterance);
+}
+
+// True while the device is talking, so your captions don't transcribe the generated voice.
+function voiceIsSpeaking() {
+  return Boolean(voice.synth && voice.enabled() && (voice.pending > 0 || Date.now() < voice.quietUntil));
+}
+
 function showCaption({ text, locale }) {
   const current = captionSession;
   if (!current || !text.trim()) return;
@@ -1824,11 +1928,13 @@ function showCaption({ text, locale }) {
     if (captionSession !== current) return;
     let display = text;
     let label = languages[locale];
+    let displayLocale = locale;
     const model = current.call.translation;
     if (locale === current.source && model?.source === languageCode(locale) && model.target === languageCode(current.target) && model.translator) {
       try {
         display = await model.translator.translate(text);
         label = languages[current.target];
+        displayLocale = current.target;
       } catch {
         label = t('{sender} · {language}', { sender: label, language: t('Original') });
         if (!current.speechFailed) captionStatus(t('Translation failed for this phrase. Showing the original caption.'));
@@ -1849,6 +1955,8 @@ function showCaption({ text, locale }) {
     ui.overlay.hidden = false;
     clearTimeout(overlayTimer);
     overlayTimer = setTimeout(() => { ui.overlay.hidden = true; }, 6500);
+    // Only speak real translations; if it wasn't translated, the listener already heard the original voice.
+    if (displayLocale !== locale) speakCaption(display, displayLocale);
   }).catch(() => {
     if (captionSession === current) captionStatus(t('A caption could not be translated. Listening for the next phrase.'));
   });
@@ -1908,7 +2016,7 @@ async function toggleCaptions() {
     current.translationReady = prepareTranslation(current, sourceLanguage, targetLanguage);
     const onText = text => {
       if (captionSession !== current || !current.call.stream.getAudioTracks()[0].enabled) return;
-      if (!text.trim()) return;
+      if (!text.trim() || voiceIsSpeaking()) return;
       if (current.call.channel?.readyState !== 'open') {
         return captionStatus(t('Your microphone is transcribing. Waiting for the call connection to send captions.'));
       }

@@ -123,6 +123,15 @@
           <label>I speak <select id="spoken"></select></label>
           <label>They speak <select id="source"></select></label>
           <label>Show captions in <select id="target"></select></label>
+          <div id="voice-settings" hidden>
+            <label class="check"><input id="speak-captions" type="checkbox"> Speak translations aloud</label>
+            <label>Partner’s voice while speaking <select id="speak-duck">
+              <option value="0.3">Quieter</option>
+              <option value="0">Muted</option>
+              <option value="1">Unchanged</option>
+            </select></label>
+            <p class="hint">Uses your device’s voice. Headphones work best.</p>
+          </div>
         </section>
         <section class="settings devices">
           <h2>Devices</h2>

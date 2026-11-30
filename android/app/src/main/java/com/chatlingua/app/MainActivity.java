@@ -398,7 +398,58 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // ---- Spoken translations: Android text-to-speech, started lazily on first use ----
+    private android.speech.tts.TextToSpeech tts;
+    private int ttsState; // 0 = not started, 1 = starting, 2 = ready, -1 = unavailable
+    private final List<Runnable> ttsWaiting = new ArrayList<>();
+
+    private void withTts(Runnable action) {
+        if (ttsState == 2) { action.run(); return; }
+        if (ttsState == -1) return;
+        ttsWaiting.add(action);
+        if (ttsState == 1) return;
+        ttsState = 1;
+        tts = new android.speech.tts.TextToSpeech(this, status -> runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            ttsState = status == android.speech.tts.TextToSpeech.SUCCESS ? 2 : -1;
+            if (ttsState == 2) {
+                // Play with the call audio so it follows the chosen speaker or earpiece.
+                tts.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                    @Override public void onStart(String id) { runOnUiThread(() -> reply("androidSpeakStart", Long.parseLong(id), "")); }
+                    @Override public void onDone(String id) { runOnUiThread(() -> reply("androidSpeakEnd", Long.parseLong(id), "")); }
+                    @Override public void onError(String id) { runOnUiThread(() -> reply("androidSpeakEnd", Long.parseLong(id), "")); }
+                    @Override public void onStop(String id, boolean interrupted) { runOnUiThread(() -> reply("androidSpeakEnd", Long.parseLong(id), "")); }
+                });
+            }
+            List<Runnable> waiting = new ArrayList<>(ttsWaiting);
+            ttsWaiting.clear();
+            if (ttsState == 2) for (Runnable r : waiting) r.run();
+            // No speech engine: let the page know nothing will be spoken (it also times out on its own).
+            else web.evaluateJavascript("window.androidSpeakUnavailable?.()", null);
+        }));
+    }
+
     private final class Bridge {
+        @JavascriptInterface public void speak(long id, String text, String locale, float rate) {
+            if (text == null || text.length() > 2000) { runOnUiThread(() -> reply("androidSpeakEnd", id, "")); return; }
+            runOnUiThread(() -> {
+                // The page waits for an end report, so always send one when speech can't happen.
+                if (ttsState == -1) { reply("androidSpeakEnd", id, ""); return; }
+                withTts(() -> {
+                    java.util.Locale target = java.util.Locale.forLanguageTag(locale == null ? "" : locale);
+                    if (tts.isLanguageAvailable(target) >= android.speech.tts.TextToSpeech.LANG_AVAILABLE) tts.setLanguage(target);
+                    tts.setSpeechRate(Math.max(.5f, Math.min(2f, rate)));
+                    if (tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_ADD, null, Long.toString(id)) != android.speech.tts.TextToSpeech.SUCCESS)
+                        reply("androidSpeakEnd", id, "");
+                });
+            });
+        }
+        @JavascriptInterface public void stopSpeaking() {
+            runOnUiThread(() -> { if (ttsState == 2) tts.stop(); });
+        }
         @JavascriptInterface public void start(long id, String locale, int rate) {
             if (locale.matches("[a-z]{2}-[A-Z]{2}") && rate >= 8000 && rate <= 48000) {
                 runOnUiThread(() -> startSpeech(id, locale, rate));
@@ -574,6 +625,7 @@ public final class MainActivity extends Activity {
         if (routedAudio || changedAudioMode) clearAudioOutput();
         audioQueue.shutdownNow();
         if (translator != null) translator.close();
+        if (tts != null) tts.shutdown();
         CookieManager.getInstance().flush();
         web.destroy();
         super.onDestroy();
