@@ -411,3 +411,21 @@ body.in-call .hero-icon { background: #373c66; border-color: #777da9; }
 .settings label.check { display: flex; align-items: center; gap: .6rem; min-height: 44px; }
 .settings label.check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
 #voice-settings[hidden] { display: none; }
+
+/* Camera effects */
+.effects-panel[hidden] { display: none; }
+.effects-panel { position: absolute; z-index: 5; left: 50%; bottom: calc(var(--controls-h, 5.5rem) + .5rem); transform: translateX(-50%); width: min(440px, calc(100% - 1.5rem)); max-height: min(60dvh, 26rem); display: flex; flex-direction: column; gap: .6rem; padding: .8rem; overflow: hidden; border: 1px solid var(--line, #3c5052); border-radius: 16px; background: var(--surface, #0b1415); color: #fff; }
+.effects-panel h2 { margin: 0; font-size: 1rem; }
+.effects-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); gap: .4rem; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.effects-grid button { min-height: 44px; padding: .4rem .5rem; font-size: .875rem; }
+.effects-grid button[aria-pressed="true"] { background: var(--accent, #80e6cb); color: var(--ink, #10201d); border-color: var(--accent, #80e6cb); }
+.effects-intensity { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: .75rem; min-height: 44px; }
+.effects-intensity input { width: 100%; min-height: 44px; margin: 0; accent-color: var(--accent, #80e6cb); }
+.effects-intensity input:disabled { opacity: .45; }
+body.in-call .controls #effects[aria-pressed="true"] { background: var(--accent); color: var(--ink); }
+@media (max-width: 600px) {
+  .effects-panel { gap: .5rem; padding: .65rem; background: color-mix(in srgb, var(--surface, #0b1415) 88%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  .effects-grid { display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: none; padding-bottom: 2px; }
+  .effects-grid::-webkit-scrollbar { display: none; }
+  .effects-grid button { flex: 0 0 auto; white-space: nowrap; scroll-snap-align: start; padding: .4rem .8rem; }
+}

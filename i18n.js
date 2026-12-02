@@ -49,6 +49,10 @@ Quieter|Más baja|Plus faible|Mais baixa
 Muted|Silenciada|Coupée|Sem som
 Unchanged|Sin cambios|Inchangée|Sem alteração
 Uses your device’s voice. Headphones work best.|Usa la voz de tu dispositivo. Funciona mejor con auriculares.|Utilise la voix de votre appareil. Fonctionne mieux avec un casque.|Usa a voz do seu dispositivo. Funciona melhor com fones de ouvido.
+Send diagnostics|Enviar diagnóstico|Envoyer le diagnostic|Enviar diagnóstico
+Sending…|Enviando…|Envoi…|Enviando…
+Sent. Tell the developer this code: {code}|Enviado. Dale este código al desarrollador: {code}|Envoyé. Donnez ce code au développeur : {code}|Enviado. Informe este código ao desenvolvedor: {code}
+Could not send diagnostics. Try again.|No se pudo enviar el diagnóstico. Inténtalo de nuevo.|Impossible d’envoyer le diagnostic. Réessayez.|Não foi possível enviar o diagnóstico. Tente novamente.
 Remove {name}?|¿Eliminar a {name}?|Supprimer {name} ?|Remover {name}?
 Shall we meet on Saturday?|¿Nos vemos el sábado?|On se retrouve samedi ?|Vamos nos encontrar no sábado?
 Automatic ({language})|Automático ({language})|Automatique ({language})|Automático ({language})
@@ -68,6 +72,22 @@ You|Tú|Vous|Você
 Call controls|Controles de llamada|Commandes d’appel|Controles da chamada
 Mic|Micrófono|Micro|Microfone
 Camera|Cámara|Caméra|Câmera
+Effects|Efectos|Effets|Efeitos
+Intensity|Intensidad|Intensité|Intensidade
+None|Ninguno|Aucun|Nenhum
+Beauty|Belleza|Beauté|Beleza
+Glow|Resplandor|Éclat|Brilho
+Warm|Cálido|Chaud|Quente
+Cool|Frío|Froid|Frio
+Vivid|Vívido|Éclatant|Vívido
+Black & white|Blanco y negro|Noir et blanc|Preto e branco
+Noir|Noir|Noir|Noir
+Vintage|Vintage|Vintage|Vintage
+Comic|Cómic|Bande dessinée|Quadrinhos
+Sketch|Boceto|Croquis|Esboço
+Pixel|Píxel|Pixel|Pixel
+Thermal|Térmico|Thermique|Térmico
+Could not apply that effect.|No se pudo aplicar ese efecto.|Impossible d’appliquer cet effet.|Não foi possível aplicar esse efeito.
 Speaker|Altavoz|Haut-parleur|Alto-falante
 Captions|Subtítulos|Sous-titres|Legendas
 Chat|Chat|Discussion|Chat

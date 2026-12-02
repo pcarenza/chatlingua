@@ -65,6 +65,7 @@
         <div class="controls" aria-label="Call controls">
           <button id="mic" disabled aria-pressed="true"><span class="icon"></span><span>Mic</span></button>
           <button id="camera" disabled aria-pressed="true"><span class="icon"></span><span>Camera</span></button>
+          <button id="effects" type="button" disabled aria-expanded="false" aria-controls="effects-panel" aria-pressed="false"><span class="icon"></span><span>Effects</span></button>
           <button id="flip" type="button" disabled hidden><span class="icon"></span><span>Flip</span></button>
           <button id="speaker" disabled aria-pressed="true"><span class="icon"></span><span>Speaker</span></button>
           <button id="captions" disabled aria-pressed="false"><span class="icon"></span><span>Captions</span></button>
@@ -74,6 +75,11 @@
           <button id="fullscreen" type="button"><span class="icon"></span><span id="fullscreen-label">Full screen</span></button>
           <button id="end" class="end" disabled><span class="icon"></span><span>Leave</span></button>
         </div>
+        <section id="effects-panel" class="effects-panel" role="dialog" aria-labelledby="effects-title" hidden>
+          <h2 id="effects-title">Effects</h2>
+          <div id="effects-grid" class="effects-grid"></div>
+          <label class="effects-intensity" for="effects-intensity"><span>Intensity</span><input id="effects-intensity" type="range" min="0" max="100" step="1" value="70"></label>
+        </section>
         <div id="contact-exchange" class="contact-exchange" hidden>
           <p id="contact-exchange-status" role="status"></p>
           <button id="accept-contact" type="button" hidden>Accept contact</button>
@@ -155,6 +161,8 @@
           <h2>Live captions</h2>
           <p id="caption-status" role="status">Turn on captions after you enter the call.</p>
           <div id="history" role="log" aria-label="Caption history"></div>
+          <button id="send-diagnostics" type="button">Send diagnostics</button>
+          <p id="diagnostics-status" class="hint" role="status"></p>
         </section>
       </aside>
     </div>

@@ -58,9 +58,14 @@ export function androidRecognition(stream, locale, callbacks) {
   let input = context.createMediaStreamSource(stream);
   const processor = context.createScriptProcessor(1024, 1, 1);
   const session = { id: 0, ...callbacks };
+  // For diagnostics: how much audio reached the recognizer and how loud it was.
+  let frames = 0;
+  let peak = 0;
   processor.onaudioprocess = event => {
     if (active !== session) return;
     const samples = event.inputBuffer.getChannelData(0);
+    frames++;
+    for (let i = 0; i < samples.length; i += 16) peak = Math.max(peak, Math.abs(samples[i]));
     const pcm = new Uint8Array(samples.length * 2);
     const view = new DataView(pcm.buffer);
     for (let i = 0; i < samples.length; i++) {
@@ -72,6 +77,12 @@ export function androidRecognition(stream, locale, callbacks) {
   input.connect(processor);
   processor.connect(context.destination);
   return {
+    stats() {
+      const text = `audio=${context.state} frames=${frames} peak=${peak.toFixed(3)} active=${active === session}`;
+      frames = 0;
+      peak = 0;
+      return text;
+    },
     useStream(next) {
       input.disconnect();
       input = context.createMediaStreamSource(next);

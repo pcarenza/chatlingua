@@ -12,6 +12,7 @@ export class RoomService extends DurableObject {
     sql.exec('CREATE INDEX IF NOT EXISTS codes_room ON codes(room)');
     sql.exec('CREATE TABLE IF NOT EXISTS code_failures (client TEXT NOT NULL, at INTEGER NOT NULL)');
     sql.exec('CREATE INDEX IF NOT EXISTS code_failures_client ON code_failures(client, at)');
+    sql.exec('CREATE TABLE IF NOT EXISTS diagnostics (code TEXT PRIMARY KEY, created INTEGER NOT NULL, body TEXT NOT NULL)');
     this.rooms = {
       createCode(code, room, now, expires) {
         return ctx.storage.transactionSync(() => {
@@ -54,8 +55,33 @@ export class RoomService extends DurableObject {
       this.env, promise => ctx.waitUntil(promise));
   }
 
+  // Diagnostics reports: POST stores one and returns a short code; GET /api/diagnostics/<code> reads it back.
+  // Reports hold caption events only (no speech or chat text) and are deleted after 7 days.
+  async diagnostics(request, path) {
+    const sql = this.ctx.storage.sql;
+    const headers = { 'content-type': 'application/json', 'cache-control': 'no-store' };
+    const now = Date.now();
+    sql.exec('DELETE FROM diagnostics WHERE created < ?', now - 7 * 86_400_000);
+    if (request.method === 'POST' && path === '/api/diagnostics') {
+      const body = await request.text();
+      if (!body || body.length > 200_000) return new Response('{"error":"Too large."}', { status: 413, headers });
+      if (sql.exec('SELECT count(*) AS n FROM diagnostics').one().n >= 200) return new Response('{"error":"Busy."}', { status: 503, headers });
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const bytes = crypto.getRandomValues(new Uint8Array(8));
+      const raw = Array.from(bytes, b => alphabet[b % alphabet.length]).join('');
+      const code = raw.slice(0, 4) + '-' + raw.slice(4);
+      sql.exec('INSERT INTO diagnostics (code, created, body) VALUES (?, ?, ?)', code, now, body);
+      return new Response(JSON.stringify({ code }), { headers });
+    }
+    const match = request.method === 'GET' && /^\/api\/diagnostics\/([A-Z0-9]{4}-[A-Z0-9]{4})$/.exec(path);
+    const row = match && sql.exec('SELECT body FROM diagnostics WHERE code = ?', match[1]).toArray()[0];
+    if (!row) return new Response('{"error":"Not found."}', { status: 404, headers });
+    return new Response(row.body, { headers });
+  }
+
   fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === '/api/diagnostics' || path.startsWith('/api/diagnostics/')) return this.diagnostics(request, path);
     if (path === '/api/contacts' || path.startsWith('/api/contacts/')) return this.contacts.fetch(request);
     const leaving = request.method === 'POST' && /^\/api\/rooms\/([a-f0-9]{36})\/leave$/.exec(path);
     // The caller hung up: dismiss the ring on the recipient's devices before the room disappears.
@@ -90,7 +116,9 @@ async function handleTranslate(request, env) {
 export default {
   ...worker,
   fetch(request, env, ctx) {
-    if (new URL(request.url).pathname === '/api/translate') return handleTranslate(request, env);
+    const path = new URL(request.url).pathname;
+    if (path === '/api/translate') return handleTranslate(request, env);
+    if (path === '/api/diagnostics' || path.startsWith('/api/diagnostics/')) return env.ROOMS.getByName('rooms').fetch(request);
     return worker.fetch(request, env, ctx);
   },
 };

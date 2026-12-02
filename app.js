@@ -1,6 +1,7 @@
 import { androidRecognition, androidStickerImport, androidTranslator, androidVoice } from './android-bridge.js';
 import { localizeInterface } from './i18n.js';
 import { createRinger } from './ringer.js';
+import { FILTERS, createFilterPipeline, defaultIntensity } from './video-filters.js';
 
 const { locale: interfaceLocale, t } = localizeInterface();
 
@@ -8,7 +9,7 @@ const android = globalThis.ChatLinguaAndroid;
 const get = id => document.getElementById(id);
 if (android) get('android-download')?.remove();
 const ui = Object.fromEntries(['invite', 'status', 'remote', 'placeholder', 'stage-title', 'stage-description',
-  'start', 'self', 'local', 'overlay', 'mic', 'camera', 'speaker', 'captions', 'end', 'spoken', 'source',
+  'start', 'self', 'local', 'overlay', 'mic', 'camera', 'effects', 'speaker', 'captions', 'end', 'spoken', 'source',
   'target', 'caption-status', 'history', 'chat-toggle', 'chat-label', 'chat-panel', 'chat-status',
   'chat-messages', 'chat-reply', 'mic-device', 'camera-device', 'speaker-device', 'mic-hint', 'speaker-device-label', 'chat-form', 'chat-input', 'chat-send', 'invite-qr', 'invite-qr-code', 'share-qr',
   'flip', 'pip-handle', 'settings', 'fullscreen', 'fullscreen-label', 'chat-badge', 'chat-close', 'chat-previews', 'toast', 'settings-backdrop', 'settings-close', 'sidebar'].map(id => [id, get(id)]));
@@ -16,6 +17,7 @@ const icon = path => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 const cameraIcon = icon('<rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/>');
 get('camera-icon').innerHTML = cameraIcon;
 ui.camera.querySelector('.icon').innerHTML = cameraIcon;
+ui.effects.querySelector('.icon').innerHTML = icon('<path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="m19 15 .7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7zM5 3.5l.5 1.2 1.2.5-1.2.5L5 7l-.5-1.3-1.2-.5 1.2-.5z"/>');
 ui.flip.querySelector('.icon').innerHTML = icon('<path d="M20 8h-3l-1.5-2h-7L7 8H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2z"/><path d="M15 13.5a3 3 0 0 0-5.2-1.4L9 13m0-3.5V13h3.5M12 15.5a3 3 0 0 0 5.2 1.4L18 16m0 3.5V16h-3.5"/>');
 ui.speaker.querySelector('.icon').innerHTML = icon('<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>');
 ui.mic.querySelector('.icon').innerHTML = icon('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/>');
@@ -59,6 +61,14 @@ const invited = new URL(location.href).searchParams.get('room');
 }
 let call;
 let captionSession;
+
+// Diagnostics: a short in-memory log of what captions did, sent only when the user taps Send diagnostics.
+// It records events and lengths, never what anyone said.
+const diagLog = [];
+function diag(event, detail = '') {
+  diagLog.push(`${new Date().toISOString().slice(11, 23)} ${event}${detail === '' ? '' : ' ' + detail}`);
+  if (diagLog.length > 500) diagLog.shift();
+}
 let inviteId = invited;
 let overlayTimer;
 let incomingCall;
@@ -128,13 +138,16 @@ async function applyOutput(id) {
   else if (webSinks) await ui.remote.setSinkId(id);
 }
 
+// The raw camera track is session.camera; the outgoing video track (raw, or the filter pipeline's canvas track) lives in session.stream.
+const inputTrack = (session, kind) => kind === 'video' ? session.camera : session.stream.getAudioTracks()[0];
+
 async function switchInput(kind) {
   const select = deviceSelects[kind];
   saveDevice(kind, select.value);
   updateMicHint();
   const session = call;
   if (!session) return;
-  const old = session.stream.getTracks().find(item => item.kind === kind);
+  const old = inputTrack(session, kind);
   const previous = old?.getSettings().deviceId;
   const busy = error => ['NotReadableError', 'AbortError', 'TrackStartError'].includes(error?.name);
   const attempt = async constraints => {
@@ -171,15 +184,41 @@ async function switchInput(kind) {
     await replaceTrack(session, kind, old, fresh);
   } catch {
     if (call === session) status(t(kind === 'audio' ? 'Could not switch to that microphone.' : 'Could not switch to that camera.'), 'error');
-    const current = session.stream.getTracks().find(item => item.kind === kind)?.getSettings().deviceId;
+    const current = inputTrack(session, kind)?.getSettings().deviceId;
     const known = [...select.options].some(option => option.value === current);
     saveDevice(kind, known ? current : '');
   }
   refreshDevices();
 }
 
+async function setOutgoingVideo(session, fresh) {
+  const old = session.stream.getVideoTracks()[0];
+  fresh.enabled = old ? old.enabled : true;
+  const sender = session.peer.getSenders().find(item => item.track?.kind === 'video');
+  if (sender) await sender.replaceTrack(fresh);
+  if (old) session.stream.removeTrack(old);
+  session.stream.addTrack(fresh);
+  ui.local.srcObject = session.stream;
+  updateMirror();
+  return old;
+}
+
 async function replaceTrack(session, kind, old, fresh) {
   if (call !== session) return fresh.stop();
+  if (kind === 'video') {
+    fresh.enabled = old ? old.enabled : true;
+    session.camera = fresh;
+    if (session.pipeline) {
+      // The outgoing canvas track stays the same; only its source changes.
+      session.pipeline.setSource(fresh);
+      old?.stop();
+      updateMirror();
+    } else {
+      await setOutgoingVideo(session, fresh);
+      old?.stop();
+    }
+    return;
+  }
   const enabled = old ? old.enabled : true;
   fresh.enabled = enabled;
   const sender = session.peer.getSenders().find(item => item.track?.kind === kind);
@@ -187,11 +226,7 @@ async function replaceTrack(session, kind, old, fresh) {
   if (old) session.stream.removeTrack(old);
   session.stream.addTrack(fresh);
   old?.stop();
-  if (kind === 'video') {
-    ui.local.srcObject = session.stream;
-    updateMirror();
-  }
-  if (kind === 'audio' && captionSession?.recognition) {
+  if (captionSession?.recognition) {
     // Android pipes the call stream through an AudioContext; desktop on-device recognition is started with the track itself.
     captionSession.recognition.useStream?.(session.stream);
     if (captionSession.localSpeech) captionSession.recognition.abort();
@@ -541,7 +576,7 @@ function lobby() {
 }
 
 function activateControls(active) {
-  for (const button of [ui.mic, ui.camera, ui.flip, ui.speaker, ui.captions, ui['chat-toggle'], ui.end]) button.disabled = !active;
+  for (const button of [ui.mic, ui.camera, ui.effects, ui.flip, ui.speaker, ui.captions, ui['chat-toggle'], ui.end]) button.disabled = !active;
   ui.invite.hidden = !active || call?.role !== 'host' || Boolean(call.contact);
   ui.invite.textContent = android ? t('Share invite link') : t('Copy invite link');
   showInviteQr(!ui.invite.hidden && !call.paired);
@@ -1599,6 +1634,7 @@ function connectChannel(session, channel) {
     updateChatAvailability();
     get('add-call-contact').disabled = false;
     sendCaption(session, { type: 'language', locale: ui.spoken.value });
+    diag('channel-open', `spoken=${ui.spoken.value} source=${ui.source.value} target=${ui.target.value}`);
   };
   channel.onclose = () => {
     if (call === session) {
@@ -1638,7 +1674,11 @@ function connectChannel(session, channel) {
           rememberContactLanguages();
         }
       }
-      if (message.type === 'caption' && typeof message.text === 'string') showCaption(message);
+      if (message.type === 'caption' && typeof message.text === 'string') {
+        diag('caption-in', `${message.locale} chars=${message.text.trim().length} captionsOn=${Boolean(captionSession)}`);
+        showCaption(message);
+      }
+      if (message.type === 'language') diag('partner-language', message.locale);
     } catch {
       // Ignore messages outside the call data protocol.
     }
@@ -1720,6 +1760,10 @@ function leave(message, state = 'idle') {
   stopCaptions();
   session.peer?.close();
   session.stream.getTracks().forEach(track => track.stop());
+  session.camera?.stop();
+  session.pipeline?.stop();
+  session.pipeline = null;
+  openEffects(false);
   request('/' + session.id + '/leave', { token: session.token, method: 'POST', keepalive: true }).catch(() => {});
   ui.local.srcObject = ui.remote.srcObject = null;
   ui.remote.muted = false;
@@ -1768,11 +1812,23 @@ async function start({ contact, incoming } = {}) {
     session.incoming = incoming;
     applyContactLanguages(contact?.code || incoming?.code);
     session.checkRingAt = 0;
+    session.camera = stream.getVideoTracks()[0];
     call = session;
     setInCall(true);
     if (contact) await contactsRequest('/ring', { code: contact.code, room: session.id, hostToken: session.token });
     const peer = session.peer = new RTCPeerConnection({ iceServers: info.iceServers });
-    for (const track of stream.getTracks()) peer.addTrack(track, stream);
+    if (filterPref.id !== 'none' && session.camera) {
+      try {
+        session.pipeline = makePipeline(session.camera);
+        session.stream = new MediaStream([...stream.getAudioTracks(), session.pipeline.track]);
+        diag('video-filter', filterPref.id + ' ' + session.pipeline.mode);
+      } catch (error) {
+        session.pipeline?.stop();
+        session.pipeline = null;
+        diag('video-filter-error', error.message);
+      }
+    }
+    for (const track of session.stream.getTracks()) peer.addTrack(track, session.stream);
     peer.ontrack = event => { ui.remote.srcObject = event.streams[0]; };
     peer.ondatachannel = event => connectChannel(session, event.channel);
     peer.onicecandidate = event => {
@@ -1787,8 +1843,9 @@ async function start({ contact, incoming } = {}) {
         showRemote(session);
       }
     };
-    ui.local.srcObject = stream;
+    ui.local.srcObject = session.stream;
     updateMirror();
+    updateEffectsUi();
     if (deviceSelects.output.value || webSinks) applyOutput(deviceSelects.output.value).catch(() => {});
     ui.self.hidden = false;
     layoutPip();
@@ -1824,6 +1881,8 @@ async function start({ contact, incoming } = {}) {
 }
 
 function captionStatus(message) {
+  // Keep status wording but drop recognized words (after a colon) from the log.
+  diag('status', String(message).replace(/:.*$/s, ': …'));
   ui['caption-status'].textContent = message;
 }
 
@@ -1889,7 +1948,8 @@ function stopSpeaking() {
 }
 
 function speakCaption(text, locale) {
-  if (!voice.synth || !voice.enabled() || !text.trim()) return;
+  if (!voice.synth || !voice.enabled() || !text.trim()) return diag('speak-skipped', `engine=${Boolean(voice.synth)} on=${voice.enabled()}`);
+  diag('speak', locale);
   // Falling behind: drop what's queued and read the newest phrase.
   if (voice.pending >= 2) { voice.synth.cancel(); voice.pending = 0; setPartnerVolume(1); }
   const utterance = androidVoice ? { text } : new SpeechSynthesisUtterance(text);
@@ -1898,13 +1958,14 @@ function speakCaption(text, locale) {
   if (chosen) utterance.voice = chosen;
   utterance.rate = 1.05;
   voice.pending++;
-  utterance.onstart = () => setPartnerVolume(Number(get('speak-duck').value));
+  utterance.onstart = () => { diag('speak-start'); setPartnerVolume(Number(get('speak-duck').value)); };
   let finished = false;
   // If the device never reports the end of speech, give up after a generous time so captions and volume recover.
   const deadline = setTimeout(() => done(), 4000 + text.length * 100);
   const done = () => {
     if (finished) return;
     finished = true;
+    diag('speak-done');
     clearTimeout(deadline);
     voice.pending = Math.max(0, voice.pending - 1);
     // Keep ignoring your own microphone briefly so the tail of the voice isn't captioned.
@@ -1930,6 +1991,7 @@ function showCaption({ text, locale }) {
     let label = languages[locale];
     let displayLocale = locale;
     const model = current.call.translation;
+    diag('caption-translate', `from=${locale} source=${current.source} target=${current.target} model=${model ? model.source + '>' + model.target + (model.translator ? (model.translator.online ? ' online' : ' ready') : ' not-ready') : 'none'}`);
     if (locale === current.source && model?.source === languageCode(locale) && model.target === languageCode(current.target) && model.translator) {
       try {
         display = await model.translator.translate(text);
@@ -1955,6 +2017,7 @@ function showCaption({ text, locale }) {
     ui.overlay.hidden = false;
     clearTimeout(overlayTimer);
     overlayTimer = setTimeout(() => { ui.overlay.hidden = true; }, 6500);
+    diag('caption-shown', displayLocale === locale ? 'original' : 'translated ' + displayLocale);
     // Only speak real translations; if it wasn't translated, the listener already heard the original voice.
     if (displayLocale !== locale) speakCaption(display, displayLocale);
   }).catch(() => {
@@ -1963,7 +2026,10 @@ function showCaption({ text, locale }) {
 }
 
 function listen(current) {
-  if (!current.recognition || current.speechFailed || current.listening || !current.call.stream.getAudioTracks()[0].enabled) return;
+  if (!current.recognition || current.speechFailed || current.listening || !current.call.stream.getAudioTracks()[0].enabled) {
+    return diag('listen-skipped', `recognition=${Boolean(current.recognition)} failed=${Boolean(current.speechFailed)} listening=${Boolean(current.listening)} mic=${current.call.stream.getAudioTracks()[0]?.enabled}`);
+  }
+  diag('listen');
   try {
     if (current.localSpeech) current.recognition.start(current.call.stream.getAudioTracks()[0]);
     else current.recognition.start();
@@ -2007,6 +2073,7 @@ async function toggleCaptions() {
     queue: Promise.resolve(),
   };
   captionSession = current;
+  diag('captions-on', `spoken=${current.spoken} source=${current.source} target=${current.target} android=${Boolean(android)} speak=${get('speak-captions').checked} channel=${call.channel?.readyState}`);
   for (const select of [ui.spoken, ui.source, ui.target]) select.disabled = true;
   ui.captions.setAttribute('aria-pressed', 'true');
   const sourceLanguage = current.source.split('-')[0];
@@ -2015,21 +2082,28 @@ async function toggleCaptions() {
     captionStatus(t('Preparing captions. This may download language packs.'));
     current.translationReady = prepareTranslation(current, sourceLanguage, targetLanguage);
     const onText = text => {
-      if (captionSession !== current || !current.call.stream.getAudioTracks()[0].enabled) return;
-      if (!text.trim() || voiceIsSpeaking()) return;
+      diag('heard', `chars=${text.trim().length}`);
+      if (captionSession !== current) return diag('drop', 'captions-session-changed');
+      if (!current.call.stream.getAudioTracks()[0].enabled) return diag('drop', 'mic-muted');
+      if (!text.trim()) return diag('drop', 'empty');
+      if (voiceIsSpeaking()) return diag('drop', 'voice-speaking');
       if (current.call.channel?.readyState !== 'open') {
+        diag('drop', 'channel-' + current.call.channel?.readyState);
         return captionStatus(t('Your microphone is transcribing. Waiting for the call connection to send captions.'));
       }
+      diag('caption-out', `${current.spoken} chars=${text.trim().length}`);
       sendCaption(current.call, { type: 'caption', locale: current.spoken, text: text.slice(0, 600) });
       current.sentCaption = true;
       captionStatus(t('Your speech was sent as a caption. Waiting for your partner’s next phrase.'));
     };
     const onError = error => {
+      diag('recognition-error', error);
       if (captionSession === current && !['no-speech', 'aborted'].includes(error)) {
         speechUnavailable(current, error);
       }
     };
     const onEnd = () => {
+      diag('recognition-end', current.recognition?.stats?.() || '');
       current.listening = false;
       if (captionSession === current) setTimeout(() => {
         if (captionSession === current) listen(current);
@@ -2038,12 +2112,18 @@ async function toggleCaptions() {
     if (android) {
       current.recognition = androidRecognition(current.call.stream, current.spoken, {
         onready() {
+          diag('recognition-ready');
           if (captionSession === current && !current.sentCaption) {
             captionStatus(t('Android speech recognition is ready. Speak a short phrase, then pause.'));
           }
         },
         onresult: onText, onerror: onError, onend: onEnd,
       });
+      // Every 5 seconds, note whether microphone audio is reaching the recognizer.
+      const micTimer = setInterval(() => {
+        if (captionSession !== current) return clearInterval(micTimer);
+        diag('mic', current.recognition.stats());
+      }, 5000);
     } else if (Recognition) {
       const recognition = current.recognition = new Recognition();
       current.localSpeech = await prepareLocalSpeech(Recognition, current.spoken);
@@ -2086,6 +2166,33 @@ async function toggleCaptions() {
     if (captionSession === current) speechUnavailable(current, error.message || t('setup failed'));
   }
 }
+
+get('send-diagnostics').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  const status = get('diagnostics-status');
+  button.disabled = true;
+  status.textContent = t('Sending…');
+  try {
+    const report = {
+      sent: new Date().toISOString(),
+      app: android ? 'android-app' : 'browser',
+      bridge: android ? Object.keys(globalThis.ChatLinguaAndroid || {}).filter(key => typeof globalThis.ChatLinguaAndroid[key] === 'function').join(',') : '',
+      userAgent: navigator.userAgent,
+      interface: interfaceLocale,
+      languages: { spoken: ui.spoken.value, source: ui.source.value, target: ui.target.value },
+      inCall: Boolean(call), captionsOn: Boolean(captionSession), channel: call?.channel?.readyState || 'none',
+      speak: get('speak-captions').checked,
+      log: diagLog,
+    };
+    const response = await fetch('/api/diagnostics', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) });
+    if (!response.ok) throw new Error();
+    const { code } = await response.json();
+    status.textContent = t('Sent. Tell the developer this code: {code}', { code });
+  } catch {
+    status.textContent = t('Could not send diagnostics. Try again.');
+  }
+  button.disabled = false;
+});
 
 ui['chat-toggle'].addEventListener('click', () => openChat(ui['chat-panel'].hidden));
 ui['chat-close'].addEventListener('click', () => openChat(false, true));
@@ -2279,10 +2386,114 @@ if (globalThis.ResizeObserver) {
 // Mirror the self view only for front-facing (or unknown, i.e. webcam) cameras; the outgoing stream is never mirrored.
 const backCamera = /back|rear|environment/i;
 function updateMirror() {
-  const track = call?.stream.getVideoTracks()[0];
+  const track = call?.camera;
   const facing = track?.getSettings?.().facingMode;
   ui.local.classList.toggle('mirror', facing ? facing === 'user' : !backCamera.test(track?.label || ''));
 }
+
+// Camera effects: the choice is saved and applied to the outgoing camera track (see video-filters.js).
+const filterKey = 'chatlingua-video-filter';
+const filterPref = { id: 'none', intensity: defaultIntensity('beauty') };
+try {
+  const saved = JSON.parse(localStorage.getItem(filterKey) || '{}');
+  if (FILTERS.some(item => item.id === saved.id)) filterPref.id = saved.id;
+  if (Number.isFinite(saved.intensity)) filterPref.intensity = Math.min(1, Math.max(0, saved.intensity));
+} catch {}
+const saveFilterPref = () => { try { localStorage.setItem(filterKey, JSON.stringify(filterPref)); } catch {} };
+const effectsPanel = get('effects-panel'), effectsGrid = get('effects-grid'), effectsSlider = get('effects-intensity');
+const effectChips = new Map();
+for (const item of FILTERS) {
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.textContent = t(item.label);
+  chip.addEventListener('click', () => chooseFilter(item.id));
+  effectChips.set(item.id, chip);
+  effectsGrid.append(chip);
+}
+
+function makePipeline(raw) {
+  const pipeline = createFilterPipeline({ onLog: detail => diag('video-filter-mode', detail) });
+  try {
+    pipeline.setSource(raw);
+    pipeline.setFilter(filterPref.id);
+    pipeline.setIntensity(filterPref.intensity);
+  } catch (error) {
+    pipeline.stop();
+    throw error;
+  }
+  return pipeline;
+}
+
+function updateEffectsUi() {
+  for (const [id, chip] of effectChips) chip.setAttribute('aria-pressed', String(id === filterPref.id));
+  effectsSlider.value = String(Math.round(filterPref.intensity * 100));
+  effectsSlider.disabled = filterPref.id === 'none';
+  ui.effects.setAttribute('aria-pressed', String(filterPref.id !== 'none'));
+}
+
+function openEffects(open) {
+  effectsPanel.hidden = !open;
+  ui.effects.setAttribute('aria-expanded', String(open));
+}
+
+let filterQueue = Promise.resolve();
+function applyFilter() {
+  const session = call;
+  if (!session?.camera) return;
+  filterQueue = filterQueue.then(async () => {
+    if (call !== session) return;
+    try {
+      if (filterPref.id === 'none') {
+        const pipeline = session.pipeline;
+        if (!pipeline) return diag('video-filter', 'none raw');
+        await setOutgoingVideo(session, session.camera);
+        session.pipeline = null;
+        pipeline.stop();
+        diag('video-filter', 'none raw');
+      } else if (session.pipeline) {
+        session.pipeline.setFilter(filterPref.id);
+        session.pipeline.setIntensity(filterPref.intensity);
+        diag('video-filter', filterPref.id + ' ' + session.pipeline.mode);
+      } else {
+        const pipeline = makePipeline(session.camera);
+        try { await setOutgoingVideo(session, pipeline.track); }
+        catch (error) { pipeline.stop(); throw error; }
+        session.pipeline = pipeline;
+        diag('video-filter', filterPref.id + ' ' + pipeline.mode);
+      }
+    } catch (error) {
+      diag('video-filter-error', error.message);
+      if (call === session) status(t('Could not apply that effect.'), 'error');
+    }
+  });
+}
+
+function chooseFilter(id) {
+  if (id !== filterPref.id) {
+    filterPref.id = id;
+    filterPref.intensity = defaultIntensity(id);
+  }
+  saveFilterPref();
+  updateEffectsUi();
+  applyFilter();
+}
+
+ui.effects.addEventListener('click', () => openEffects(effectsPanel.hidden));
+effectsSlider.addEventListener('input', () => {
+  filterPref.intensity = Number(effectsSlider.value) / 100;
+  call?.pipeline?.setIntensity(filterPref.intensity);
+  saveFilterPref();
+});
+document.addEventListener('pointerdown', event => {
+  if (!effectsPanel.hidden && !effectsPanel.contains(event.target) && !ui.effects.contains(event.target)) openEffects(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !effectsPanel.hidden) {
+    openEffects(false);
+    ui.effects.focus();
+  }
+});
+updateEffectsUi();
 
 let flipping = false;
 async function flipCamera() {
@@ -2292,7 +2503,7 @@ async function flipCamera() {
   flipping = true;
   ui.flip.disabled = true;
   try {
-    const track = call.stream.getVideoTracks()[0];
+    const track = call.camera;
     const settings = track?.getSettings?.() || {};
     const side = text => backCamera.test(text) ? 'environment' : /front|user/i.test(text) ? 'user' : '';
     const currentSide = settings.facingMode || side(track?.label || '');
@@ -2511,6 +2722,7 @@ for (const [button, kind] of [[ui.mic, 'audio'], [ui.camera, 'video']]) {
     const session = call;
     const track = session.stream.getTracks().find(item => item.kind === kind);
     track.enabled = !track.enabled;
+    if (kind === 'video' && session.camera) session.camera.enabled = track.enabled;
     button.setAttribute('aria-pressed', String(track.enabled));
     if (kind === 'video' && session.paired) signal(session, 'media', { camera: track.enabled }).catch(() => {});
     if (kind === 'audio' && captionSession?.recognition) {
