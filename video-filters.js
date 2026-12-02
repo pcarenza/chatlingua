@@ -1,5 +1,7 @@
 // Outgoing camera effects: a raw camera track is drawn through a WebGL (or Canvas 2D) filter into a canvas
 // whose captured track replaces the camera track in the call. The caller owns (and stops) the raw track.
+import { MAX_WARP_SLOTS, createFaceTracker, defaultEmoji, drawFaceOverlay, faceDelegate, faceEffectKind, loadFaceModel, warpSlots } from './face-effects.js';
+
 export const FILTERS = [
   { id: 'none', label: 'None' },
   { id: 'beauty', label: 'Beauty' },
@@ -34,8 +36,28 @@ uniform sampler2D uTex;
 uniform vec2 uTexel;
 uniform float uK;
 uniform float uTime;
+uniform vec4 uW[${MAX_WARP_SLOTS}];
+uniform float uWT[${MAX_WARP_SLOTS}];
+uniform float uWN;
+uniform float uAspect;
+// Funhouse warps: radial bulge/pinch (type 0) or horizontal stretch (type 1) around face landmarks, applied to every sample.
+vec2 warp(vec2 p) {
+  if (uWN < 0.5) return p;
+  for (int i = 0; i < ${MAX_WARP_SLOTS}; i++) {
+    if (float(i) >= uWN) break;
+    vec4 w = uW[i];
+    vec2 d = (p - w.xy) * vec2(uAspect, 1.0);
+    float r2 = dot(d, d) / (w.z * w.z);
+    if (r2 < 1.0) {
+      float f = (1.0 - r2) * (1.0 - r2);
+      if (uWT[i] > 0.5) p.x = w.x + (p.x - w.x) * (1.0 - w.w * f);
+      else p = w.xy + (p - w.xy) * (1.0 - w.w * f);
+    }
+  }
+  return p;
+}
 float uScale() { return max(1.0, (1.0 / uTexel.y) / 720.0); }
-vec3 src(vec2 p) { return texture2D(uTex, p).rgb; }
+vec3 src(vec2 p) { return texture2D(uTex, warp(p)).rgb; }
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float vignette(vec2 uv, float strength) { vec2 d = uv - 0.5; return 1.0 - strength * smoothstep(0.25, 0.85, dot(d, d) * 2.2); }
@@ -166,7 +188,7 @@ const cssFilters = {
   vintage: 'sepia(0.7) contrast(0.88) brightness(1.06)',
 };
 
-export function createFilterPipeline({ onLog = () => {} } = {}) {
+export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = {}) {
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
@@ -175,20 +197,23 @@ export function createFilterPipeline({ onLog = () => {} } = {}) {
   video.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:.01;pointer-events:none';
   document.body.append(video);
 
+  // The GL canvas does the warp and colour filter; the 2D output canvas receives it, gets the overlays and is the captured track.
   const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 360;
-  let gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true })
-    || canvas.getContext('webgl', { alpha: false, antialias: false, preserveDrawingBuffer: true });
-  let ctx2d = null;
-  if (!gl) ctx2d = canvas.getContext('2d', { alpha: false });
-  if (!gl && !ctx2d) {
+  const out = document.createElement('canvas');
+  canvas.width = out.width = 640;
+  canvas.height = out.height = 360;
+  const ctx2d = out.getContext('2d', { alpha: false });
+  let gl = ctx2d ? (canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true })
+    || canvas.getContext('webgl', { alpha: false, antialias: false, preserveDrawingBuffer: true })) : null;
+  if (!ctx2d) {
     video.remove();
     throw new Error('Canvas rendering is unavailable');
   }
   onLog(gl ? (typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext ? 'webgl2' : 'webgl') : 'canvas2d');
 
   let filter = 'none', intensity = 1, stopped = false, lost = false;
+  let faceEffect = 'none', faceEmoji = defaultEmoji, faceToken = 0, tracker = null;
+  const warpData = new Float32Array(MAX_WARP_SLOTS * 4), warpTypes = new Float32Array(MAX_WARP_SLOTS);
   let programs = new Map(), quad = null, texture = null;
   let lastTime = -1, lastDraw = 0, lastDims = '';
   let loopHandle = 0, loopKind = '', interval = 0;
@@ -230,6 +255,10 @@ export function createFilterPipeline({ onLog = () => {} } = {}) {
       texel: gl.getUniformLocation(prog, 'uTexel'),
       k: gl.getUniformLocation(prog, 'uK'),
       time: gl.getUniformLocation(prog, 'uTime'),
+      warp: gl.getUniformLocation(prog, 'uW'),
+      warpType: gl.getUniformLocation(prog, 'uWT'),
+      warpCount: gl.getUniformLocation(prog, 'uWN'),
+      aspect: gl.getUniformLocation(prog, 'uAspect'),
     };
     programs.set(id, entry);
     return entry;
@@ -265,11 +294,14 @@ export function createFilterPipeline({ onLog = () => {} } = {}) {
     lastDims = dims;
     const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
     const w = Math.max(2, Math.round(width * scale)), h = Math.max(2, Math.round(height * scale));
-    if (canvas.width !== w) canvas.width = w;
-    if (canvas.height !== h) canvas.height = h;
+    for (const target of [canvas, out]) {
+      if (target.width !== w) target.width = w;
+      if (target.height !== h) target.height = h;
+    }
+    tracker?.reset();
   }
 
-  function drawGL() {
+  function drawGL(faces) {
     const id = effects[filter] ? filter : null;
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -281,24 +313,33 @@ export function createFilterPipeline({ onLog = () => {} } = {}) {
     gl.uniform2f(entry.texel, 1 / canvas.width, 1 / canvas.height);
     gl.uniform1f(entry.k, id ? intensity : 0);
     gl.uniform1f(entry.time, (performance.now() - start) / 1000);
+    const slots = faceEffectKind(faceEffect) === 'warp' ? warpSlots(faceEffect, faces, canvas.width, canvas.height, warpData, warpTypes) : 0;
+    gl.uniform1f(entry.warpCount, slots);
+    gl.uniform1f(entry.aspect, canvas.width / canvas.height);
+    if (slots) {
+      gl.uniform4fv(entry.warp, warpData);
+      gl.uniform1fv(entry.warpType, warpTypes);
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    ctx2d.globalAlpha = 1;
+    ctx2d.drawImage(canvas, 0, 0, out.width, out.height);
   }
 
   function draw2D() {
     const css = cssFilters[filter];
     ctx2d.filter = 'none';
     ctx2d.globalAlpha = 1;
-    ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx2d.drawImage(video, 0, 0, out.width, out.height);
     if (css && 'filter' in ctx2d && intensity > 0) {
       ctx2d.filter = css;
       ctx2d.globalAlpha = intensity;
-      ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+      ctx2d.drawImage(video, 0, 0, out.width, out.height);
       ctx2d.filter = 'none';
       ctx2d.globalAlpha = 1;
     }
   }
 
-  let failures = 0;
+  let failures = 0, overlayErrors = 0;
   function draw(timed) {
     if (stopped || lost || video.readyState < 2 || !video.videoWidth) return;
     // The primary loops only draw new video frames; the timer only draws when they have stalled.
@@ -309,7 +350,16 @@ export function createFilterPipeline({ onLog = () => {} } = {}) {
     lastDraw = now;
     try {
       fitCanvas();
-      if (gl) drawGL(); else draw2D();
+      let faces = [];
+      if (tracker && faceEffect !== 'none') {
+        tracker.update(video, now);
+        faces = tracker.faces(now);
+      }
+      if (gl) drawGL(faces); else draw2D();
+      if (faces.length && faceEffectKind(faceEffect) === 'overlay') {
+        try { drawFaceOverlay(ctx2d, faceEffect, faces, out.width, out.height, faceEmoji); }
+        catch (error) { if (overlayErrors++ === 0) onEvent('face-effect-error', 'draw ' + String(error.message).slice(0, 60)); }
+      }
       failures = 0;
     } catch (error) {
       if (failures++ === 0) onLog('draw-error ' + error.message);
@@ -330,7 +380,7 @@ export function createFilterPipeline({ onLog = () => {} } = {}) {
   schedule();
   interval = setInterval(() => draw(true), 33);
 
-  const track = canvas.captureStream(30).getVideoTracks()[0];
+  const track = out.captureStream(30).getVideoTracks()[0];
 
   return {
     track,
@@ -355,10 +405,40 @@ export function createFilterPipeline({ onLog = () => {} } = {}) {
       intensity = Math.min(1, Math.max(0, Number(value) || 0));
       lastDraw = 0;
     },
+    // Resolves when the face effect is active (the model loads on first use); rejects if it cannot load.
+    // A newer call supersedes an older one, which then resolves without changing anything.
+    async setFaceEffect(id) {
+      const token = ++faceToken;
+      if (faceEffectKind(id) === null) {
+        faceEffect = 'none';
+        lastDraw = 0;
+        return;
+      }
+      try { await loadFaceModel(); }
+      catch (error) {
+        if (token === faceToken) faceEffect = 'none';
+        onEvent('face-effect-error', error.message);
+        throw error;
+      }
+      if (stopped || token !== faceToken) return;
+      tracker ||= createFaceTracker({ onEvent });
+      tracker.reset();
+      faceEffect = id;
+      lastDraw = 0;
+      onEvent('face-effect', id + ' ' + faceDelegate());
+    },
+    setFaceEmoji(emoji) {
+      faceEmoji = typeof emoji === 'string' && emoji ? emoji : defaultEmoji;
+      lastDraw = 0;
+    },
+    get faceEffect() { return faceEffect; },
     get mode() { return gl ? 'webgl' : 'canvas2d'; },
     stop() {
       if (stopped) return;
       stopped = true;
+      faceToken++;
+      faceEffect = 'none';
+      tracker = null;
       clearInterval(interval);
       if (loopKind === 'rvfc') video.cancelVideoFrameCallback?.(loopHandle);
       else cancelAnimationFrame(loopHandle);
@@ -370,7 +450,7 @@ export function createFilterPipeline({ onLog = () => {} } = {}) {
         gl.getExtension('WEBGL_lose_context')?.loseContext();
         gl = null;
       }
-      canvas.width = canvas.height = 1;
+      canvas.width = canvas.height = out.width = out.height = 1;
     },
   };
 }

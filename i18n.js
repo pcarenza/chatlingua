@@ -87,6 +87,25 @@ Comic|Cómic|Bande dessinée|Quadrinhos
 Sketch|Boceto|Croquis|Esboço
 Pixel|Píxel|Pixel|Pixel
 Thermal|Térmico|Thermique|Térmico
+Filters|Filtros|Filtres|Filtros
+Face|Cara|Visage|Rosto
+Sunglasses|Gafas de sol|Lunettes de soleil|Óculos escuros
+Heart eyes|Ojos de corazón|Yeux en cœur|Olhos de coração
+Party hat|Gorro de fiesta|Chapeau de fête|Chapéu de festa
+Crown|Corona|Couronne|Coroa
+Mustache|Bigote|Moustache|Bigode
+Clown nose|Nariz de payaso|Nez de clown|Nariz de palhaço
+Cat|Gato|Chat|Gato
+Dog|Perro|Chien|Cachorro
+Emoji|Emoji|Émoji|Emoji
+Big eyes|Ojos grandes|Gros yeux|Olhos grandes
+Big mouth|Boca grande|Grande bouche|Boca grande
+Tiny face|Cara pequeña|Petit visage|Rosto pequeno
+Big head|Cabeza grande|Grosse tête|Cabeça grande
+Alien|Alienígena|Extraterrestre|Alienígena
+Squash|Aplastar|Écraser|Achatar
+Face effects could not load.|No se pudieron cargar los efectos de cara.|Impossible de charger les effets de visage.|Não foi possível carregar os efeitos de rosto.
+Loading face effects…|Cargando efectos de cara…|Chargement des effets de visage…|Carregando efeitos de rosto…
 Could not apply that effect.|No se pudo aplicar ese efecto.|Impossible d’appliquer cet effet.|Não foi possível aplicar esse efeito.
 Speaker|Altavoz|Haut-parleur|Alto-falante
 Captions|Subtítulos|Sous-titres|Legendas

@@ -8,6 +8,7 @@ const files = new Map([
   ['/app.js', ['app.js', 'text/javascript']],
   ['/i18n.js', ['i18n.js', 'text/javascript']],
   ['/android-bridge.js', ['android-bridge.js', 'text/javascript']],
+  ['/face-effects.js', ['face-effects.js', 'text/javascript']],
   ['/video-filters.js', ['video-filters.js', 'text/javascript']],
   ['/ringer.js', ['ringer.js', 'text/javascript']],
   ['/sw.js', ['sw.js', 'text/javascript']],

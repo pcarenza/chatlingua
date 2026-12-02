@@ -2,6 +2,7 @@ import { androidRecognition, androidStickerImport, androidTranslator, androidVoi
 import { localizeInterface } from './i18n.js';
 import { createRinger } from './ringer.js';
 import { FILTERS, createFilterPipeline, defaultIntensity } from './video-filters.js';
+import { EMOJIS, FACE_EFFECTS, defaultEmoji, faceModelLoaded, loadFaceModel } from './face-effects.js';
 
 const { locale: interfaceLocale, t } = localizeInterface();
 
@@ -1763,6 +1764,8 @@ function leave(message, state = 'idle') {
   session.camera?.stop();
   session.pipeline?.stop();
   session.pipeline = null;
+  faceRequest++;
+  setFaceBusy(false);
   openEffects(false);
   request('/' + session.id + '/leave', { token: session.token, method: 'POST', keepalive: true }).catch(() => {});
   ui.local.srcObject = ui.remote.srcObject = null;
@@ -1829,6 +1832,7 @@ async function start({ contact, incoming } = {}) {
       }
     }
     for (const track of session.stream.getTracks()) peer.addTrack(track, session.stream);
+    if (facePref.id !== 'none') applyEffects();
     peer.ontrack = event => { ui.remote.srcObject = event.streams[0]; };
     peer.ondatachannel = event => connectChannel(session, event.channel);
     peer.onicecandidate = event => {
@@ -2391,32 +2395,52 @@ function updateMirror() {
   ui.local.classList.toggle('mirror', facing ? facing === 'user' : !backCamera.test(track?.label || ''));
 }
 
-// Camera effects: the choice is saved and applied to the outgoing camera track (see video-filters.js).
-const filterKey = 'chatlingua-video-filter';
+// Camera effects: the choices are saved and applied to the outgoing camera track (see video-filters.js and face-effects.js).
+// A pipeline exists only while a colour filter or a face effect is active; otherwise the raw camera track is sent.
+const filterKey = 'chatlingua-video-filter', faceKey = 'chatlingua-face-effect';
 const filterPref = { id: 'none', intensity: defaultIntensity('beauty') };
+const facePref = { id: 'none', emoji: defaultEmoji };
 try {
   const saved = JSON.parse(localStorage.getItem(filterKey) || '{}');
   if (FILTERS.some(item => item.id === saved.id)) filterPref.id = saved.id;
   if (Number.isFinite(saved.intensity)) filterPref.intensity = Math.min(1, Math.max(0, saved.intensity));
 } catch {}
+try {
+  const saved = JSON.parse(localStorage.getItem(faceKey) || '{}');
+  if (FACE_EFFECTS.some(item => item.id === saved.id)) facePref.id = saved.id;
+  if (EMOJIS.includes(saved.emoji)) facePref.emoji = saved.emoji;
+} catch {}
 const saveFilterPref = () => { try { localStorage.setItem(filterKey, JSON.stringify(filterPref)); } catch {} };
+const saveFacePref = () => { try { localStorage.setItem(faceKey, JSON.stringify(facePref)); } catch {} };
 const effectsPanel = get('effects-panel'), effectsGrid = get('effects-grid'), effectsSlider = get('effects-intensity');
-const effectChips = new Map();
-for (const item of FILTERS) {
+const faceGrid = get('face-grid'), emojiGrid = get('emoji-grid'), faceLoading = get('face-loading');
+const effectChips = new Map(), faceChips = new Map(), emojiChips = new Map();
+const makeChip = (parent, label, onClick) => {
   const chip = document.createElement('button');
   chip.type = 'button';
-  chip.textContent = t(item.label);
-  chip.addEventListener('click', () => chooseFilter(item.id));
-  effectChips.set(item.id, chip);
-  effectsGrid.append(chip);
+  chip.textContent = label;
+  chip.addEventListener('click', onClick);
+  parent.append(chip);
+  return chip;
+};
+for (const item of FILTERS) effectChips.set(item.id, makeChip(effectsGrid, t(item.label), () => chooseFilter(item.id)));
+for (const item of [{ id: 'none', label: 'None' }, ...FACE_EFFECTS]) faceChips.set(item.id, makeChip(faceGrid, t(item.label), () => chooseFace(item.id)));
+for (const emoji of EMOJIS) {
+  const chip = makeChip(emojiGrid, emoji, () => chooseEmoji(emoji));
+  chip.setAttribute('aria-label', emoji);
+  emojiChips.set(emoji, chip);
 }
 
+const wantsPipeline = () => filterPref.id !== 'none' || facePref.id !== 'none';
+let faceBusy = false, faceRequest = 0;
+
 function makePipeline(raw) {
-  const pipeline = createFilterPipeline({ onLog: detail => diag('video-filter-mode', detail) });
+  const pipeline = createFilterPipeline({ onLog: detail => diag('video-filter-mode', detail), onEvent: diag });
   try {
     pipeline.setSource(raw);
     pipeline.setFilter(filterPref.id);
     pipeline.setIntensity(filterPref.intensity);
+    pipeline.setFaceEmoji(facePref.emoji);
   } catch (error) {
     pipeline.stop();
     throw error;
@@ -2426,9 +2450,22 @@ function makePipeline(raw) {
 
 function updateEffectsUi() {
   for (const [id, chip] of effectChips) chip.setAttribute('aria-pressed', String(id === filterPref.id));
+  for (const [id, chip] of faceChips) {
+    chip.setAttribute('aria-pressed', String(id === facePref.id));
+    if (faceBusy && id === facePref.id) chip.setAttribute('aria-busy', 'true'); else chip.removeAttribute('aria-busy');
+  }
+  for (const [emoji, chip] of emojiChips) chip.setAttribute('aria-pressed', String(emoji === facePref.emoji));
+  emojiGrid.hidden = facePref.id !== 'emoji';
+  faceLoading.hidden = !faceBusy;
   effectsSlider.value = String(Math.round(filterPref.intensity * 100));
   effectsSlider.disabled = filterPref.id === 'none';
-  ui.effects.setAttribute('aria-pressed', String(filterPref.id !== 'none'));
+  ui.effects.setAttribute('aria-pressed', String(wantsPipeline()));
+}
+
+function setFaceBusy(busy) {
+  if (faceBusy === busy) return;
+  faceBusy = busy;
+  updateEffectsUi();
 }
 
 function openEffects(open) {
@@ -2436,21 +2473,66 @@ function openEffects(open) {
   ui.effects.setAttribute('aria-expanded', String(open));
 }
 
-let filterQueue = Promise.resolve();
-function applyFilter() {
+// The face model could not load: fall back to no face effect (the colour filter keeps working).
+function faceFailed(id) {
+  if (facePref.id !== id) return;
+  toast(t('Face effects could not load.'));
+  facePref.id = 'none';
+  faceBusy = false;
+  saveFacePref();
+  updateEffectsUi();
+  applyEffects();
+}
+
+// Switch the face effect on an existing pipeline without blocking the effects queue while the model loads.
+function startFace(session, pipeline) {
+  const id = facePref.id, request = ++faceRequest;
+  pipeline.setFaceEmoji(facePref.emoji);
+  if (id === 'none') {
+    pipeline.setFaceEffect('none');
+    setFaceBusy(false);
+    return;
+  }
+  setFaceBusy(true);
+  pipeline.setFaceEffect(id).then(() => {
+    if (request === faceRequest) setFaceBusy(false);
+  }, () => {
+    if (request !== faceRequest || call !== session) return;
+    faceFailed(id);
+  });
+}
+
+let effectsQueue = Promise.resolve();
+function applyEffects() {
   const session = call;
   if (!session?.camera) return;
-  filterQueue = filterQueue.then(async () => {
+  effectsQueue = effectsQueue.then(async () => {
     if (call !== session) return;
     try {
-      if (filterPref.id === 'none') {
+      if (!wantsPipeline()) {
+        faceRequest++;
+        setFaceBusy(false);
         const pipeline = session.pipeline;
         if (!pipeline) return diag('video-filter', 'none raw');
         await setOutgoingVideo(session, session.camera);
         session.pipeline = null;
         pipeline.stop();
         diag('video-filter', 'none raw');
-      } else if (session.pipeline) {
+        return;
+      }
+      if (!session.pipeline && filterPref.id === 'none' && !faceModelLoaded()) {
+        // Face effect only: keep sending the raw camera until the model is ready, then switch in.
+        const request = ++faceRequest, id = facePref.id;
+        setFaceBusy(true);
+        loadFaceModel().then(() => {
+          if (request === faceRequest && call === session) applyEffects();
+        }, error => {
+          diag('face-effect-error', error.message);
+          if (request === faceRequest && call === session) faceFailed(id);
+        });
+        return;
+      }
+      if (session.pipeline) {
         session.pipeline.setFilter(filterPref.id);
         session.pipeline.setIntensity(filterPref.intensity);
         diag('video-filter', filterPref.id + ' ' + session.pipeline.mode);
@@ -2461,6 +2543,7 @@ function applyFilter() {
         session.pipeline = pipeline;
         diag('video-filter', filterPref.id + ' ' + pipeline.mode);
       }
+      startFace(session, session.pipeline);
     } catch (error) {
       diag('video-filter-error', error.message);
       if (call === session) status(t('Could not apply that effect.'), 'error');
@@ -2475,7 +2558,21 @@ function chooseFilter(id) {
   }
   saveFilterPref();
   updateEffectsUi();
-  applyFilter();
+  applyEffects();
+}
+
+function chooseFace(id) {
+  facePref.id = id;
+  saveFacePref();
+  updateEffectsUi();
+  applyEffects();
+}
+
+function chooseEmoji(emoji) {
+  facePref.emoji = emoji;
+  saveFacePref();
+  updateEffectsUi();
+  call?.pipeline?.setFaceEmoji(emoji);
 }
 
 ui.effects.addEventListener('click', () => openEffects(effectsPanel.hidden));
