@@ -2039,8 +2039,29 @@ function listen(current) {
     else current.recognition.start();
     current.listening = true;
   } catch {
-    speechUnavailable(current, t('could not start'));
+    current.listening = false;
+    if (!speechHiccup(current, 'could not start')) speechUnavailable(current, t('could not start'));
+    else setTimeout(() => { if (captionSession === current) listen(current); }, current.retryDelay || 1000);
   }
+}
+
+// Errors that retrying cannot fix: no permission or no language support (Android codes 9, 12, 13).
+const permanentSpeechErrors = new Set(['not-allowed', 'service-not-allowed', 'language-not-supported', 'service unavailable', '9', '12', '13']);
+const maxSpeechRetries = 8;
+
+// Treats a recognizer error as temporary: schedules the next restart with backoff.
+// Returns false when it has failed too many times in a row and should give up.
+function speechHiccup(current, error) {
+  current.speechErrors = (current.speechErrors || 0) + 1;
+  if (current.speechErrors > maxSpeechRetries) return false;
+  current.retryDelay = Math.min(500 * 2 ** (current.speechErrors - 1), 8000);
+  diag('recognition-retry', `${error} attempt=${current.speechErrors} delay=${current.retryDelay}`);
+  if (current.speechErrors >= 2) captionStatus(t('Speech recognition paused for a moment. Reconnecting.'));
+  return true;
+}
+
+function speechRecovered(current) {
+  current.speechErrors = 0;
 }
 
 function speechUnavailable(current, reason) {
@@ -2087,6 +2108,7 @@ async function toggleCaptions() {
     current.translationReady = prepareTranslation(current, sourceLanguage, targetLanguage);
     const onText = text => {
       diag('heard', `chars=${text.trim().length}`);
+      speechRecovered(current);
       if (captionSession !== current) return diag('drop', 'captions-session-changed');
       if (!current.call.stream.getAudioTracks()[0].enabled) return diag('drop', 'mic-muted');
       if (!text.trim()) return diag('drop', 'empty');
@@ -2102,16 +2124,17 @@ async function toggleCaptions() {
     };
     const onError = error => {
       diag('recognition-error', error);
-      if (captionSession === current && !['no-speech', 'aborted'].includes(error)) {
-        speechUnavailable(current, error);
-      }
+      if (captionSession !== current || ['no-speech', 'aborted'].includes(error)) return;
+      if (permanentSpeechErrors.has(String(error)) || !speechHiccup(current, error)) speechUnavailable(current, error);
     };
     const onEnd = () => {
       diag('recognition-end', current.recognition?.stats?.() || '');
       current.listening = false;
+      const delay = current.retryDelay || 300;
+      current.retryDelay = 0;
       if (captionSession === current) setTimeout(() => {
         if (captionSession === current) listen(current);
-      }, 300);
+      }, delay);
     };
     if (android) {
       current.recognition = androidRecognition(current.call.stream, current.spoken, {
