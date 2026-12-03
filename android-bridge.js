@@ -79,6 +79,7 @@ export function androidRecognition(stream, locale, callbacks) {
   return {
     stats() {
       const text = `audio=${context.state} frames=${frames} peak=${peak.toFixed(3)} active=${active === session}`;
+      this.lastPeak = peak;
       frames = 0;
       peak = 0;
       return text;

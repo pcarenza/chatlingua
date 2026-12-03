@@ -2062,6 +2062,29 @@ function speechHiccup(current, error) {
 
 function speechRecovered(current) {
   current.speechErrors = 0;
+  current.heardSound = false;
+  current.quietChecks = 0;
+  current.lastHeard = Date.now();
+}
+
+// Android's recognizer can go silent without reporting an error. If there was sound, then about
+// 10 seconds of quiet, and still no text for 40 seconds, restart it. Called every 5 seconds;
+// waiting for quiet means a restart doesn't cut off someone who is talking.
+function restartIfStalled(current, peak) {
+  if (!current.listening) {
+    current.heardSound = false;
+    current.quietChecks = 0;
+    return;
+  }
+  current.lastHeard ||= Date.now();
+  current.quietChecks = peak < 0.03 ? (current.quietChecks || 0) + 1 : 0;
+  if (peak > 0.05 && !voiceIsSpeaking()) current.heardSound = true;
+  if (!current.heardSound || current.quietChecks < 2 || Date.now() - current.lastHeard < 40_000) return;
+  diag('recognition-stalled');
+  current.heardSound = false;
+  current.quietChecks = 0;
+  current.lastHeard = Date.now();
+  current.recognition.abort();
 }
 
 function speechUnavailable(current, reason) {
@@ -2150,6 +2173,7 @@ async function toggleCaptions() {
       const micTimer = setInterval(() => {
         if (captionSession !== current) return clearInterval(micTimer);
         diag('mic', current.recognition.stats());
+        restartIfStalled(current, current.recognition.lastPeak);
       }, 5000);
     } else if (Recognition) {
       const recognition = current.recognition = new Recognition();
