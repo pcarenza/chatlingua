@@ -53,6 +53,17 @@ globalThis.androidSpeechEnd = id => {
   if (active?.id === id) active.onend();
 };
 
+// Boosts quiet microphones (up to 4x) so the recognizer doesn't miss soft speech. Takes the loudest
+// sample of each audio block and returns the gain for it; loud blocks lower the gain immediately.
+export function createSpeechGain() {
+  let level = 0.125;
+  return blockPeak => {
+    if (blockPeak > level) level = blockPeak;
+    else if (blockPeak > 0.02) level += (blockPeak - level) * 0.03;
+    return Math.min(4, Math.max(1, 0.5 / level));
+  };
+}
+
 export function androidRecognition(stream, locale, callbacks) {
   const context = new AudioContext({ sampleRate: 16000 });
   let input = context.createMediaStreamSource(stream);
@@ -61,15 +72,20 @@ export function androidRecognition(stream, locale, callbacks) {
   // For diagnostics: how much audio reached the recognizer and how loud it was.
   let frames = 0;
   let peak = 0;
+  let gain = 1;
+  const speechGain = createSpeechGain();
   processor.onaudioprocess = event => {
     if (active !== session) return;
     const samples = event.inputBuffer.getChannelData(0);
     frames++;
-    for (let i = 0; i < samples.length; i += 16) peak = Math.max(peak, Math.abs(samples[i]));
+    let blockPeak = 0;
+    for (let i = 0; i < samples.length; i++) blockPeak = Math.max(blockPeak, Math.abs(samples[i]));
+    peak = Math.max(peak, blockPeak);
+    gain = speechGain(blockPeak);
     const pcm = new Uint8Array(samples.length * 2);
     const view = new DataView(pcm.buffer);
     for (let i = 0; i < samples.length; i++) {
-      const sample = Math.max(-1, Math.min(1, samples[i]));
+      const sample = Math.max(-1, Math.min(1, samples[i] * gain));
       view.setInt16(i * 2, sample * (sample < 0 ? 32768 : 32767), true);
     }
     android.feed(btoa(String.fromCharCode(...pcm)));
@@ -78,7 +94,7 @@ export function androidRecognition(stream, locale, callbacks) {
   processor.connect(context.destination);
   return {
     stats() {
-      const text = `audio=${context.state} frames=${frames} peak=${peak.toFixed(3)} active=${active === session}`;
+      const text = `audio=${context.state} frames=${frames} peak=${peak.toFixed(3)} gain=${gain.toFixed(1)} active=${active === session}`;
       this.lastPeak = peak;
       frames = 0;
       peak = 0;

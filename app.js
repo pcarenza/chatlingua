@@ -1707,6 +1707,29 @@ async function applySignal(session, { type, payload }) {
   }
 }
 
+// An established call lost its connection, for example when a phone changed networks. Keep trying for
+// a minute; the host sends a fresh offer every 10 seconds and the guest answers it.
+function reconnect(session) {
+  status(t('Reconnecting'));
+  if (session.reconnectUntil) return;
+  session.reconnectUntil = Date.now() + 60_000;
+  const attempt = async () => {
+    if (call !== session || session.peer.connectionState === 'connected') return;
+    if (Date.now() >= session.reconnectUntil) return leave(t('The call connection was interrupted.'), 'error');
+    session.reconnectTimer = setTimeout(attempt, 10_000);
+    if (session.role !== 'host') return;
+    diag('reconnect');
+    try {
+      await session.peer.setLocalDescription(await session.peer.createOffer({ iceRestart: true }));
+      await signal(session, 'offer', session.peer.localDescription);
+    } catch (error) {
+      diag('reconnect-error', String(error.message).slice(0, 60));
+    }
+  };
+  // A brief drop often recovers by itself.
+  session.reconnectTimer = setTimeout(attempt, 2000);
+}
+
 async function poll(session) {
   if (call !== session) return;
   try {
@@ -1734,14 +1757,26 @@ async function poll(session) {
     }
     for (const message of result.messages) {
       if (call !== session) return;
-      await applySignal(session, message.data);
+      try {
+        await applySignal(session, message.data);
+      } catch (error) {
+        // A late answer or candidate from an earlier reconnect attempt must not end the call.
+        if (!session.wasConnected) throw error;
+        diag('signal-error', String(error.message).slice(0, 60));
+      }
       session.cursor = message.sequence;
     }
     session.signalFailureAt = undefined;
   } catch (error) {
     if (call !== session) return;
-    if (error.status === 410 || error.status === 403) return leave(t('Call ended'));
-    if (!retryableSignal(error)) return leave(t('The call connection was interrupted.'), 'error');
+    // The server forgets a room when one phone stops checking in, but the call itself may still be fine.
+    // When the other person hangs up, the data channel closes as well.
+    const stillTalking = session.peer.connectionState === 'connected' && session.channel?.readyState === 'open';
+    if (error.status === 410 && stillTalking) {
+      if (!session.roomGone) diag('room-gone');
+      session.roomGone = true;
+    } else if (error.status === 410 || error.status === 403) return leave(t('Call ended'));
+    else if (!retryableSignal(error)) return leave(t('The call connection was interrupted.'), 'error');
     session.signalFailureAt ??= Date.now();
     if (session.peer.connectionState !== 'connected' && Date.now() - session.signalFailureAt >= 20_000) {
       return leave(t('The call server could not reconnect.'), 'error');
@@ -1753,9 +1788,11 @@ async function poll(session) {
 function leave(message, state = 'idle') {
   const session = call;
   if (!session) return;
+  diag('leave', String(message).slice(0, 60));
   call = undefined;
   setInCall(false);
   clearTimeout(session.pollTimer);
+  clearTimeout(session.reconnectTimer);
   closeTranslator(session);
   session.pendingChat.clear();
   stopCaptions();
@@ -1840,9 +1877,16 @@ async function start({ contact, incoming } = {}) {
     };
     peer.onconnectionstatechange = () => {
       if (call !== session) return;
-      if (peer.connectionState === 'failed') return leave(t('Could not connect the video call.'), 'error');
-      if (peer.connectionState === 'disconnected') status(t('Reconnecting'));
+      diag('connection', peer.connectionState);
+      if (['disconnected', 'failed'].includes(peer.connectionState)) {
+        if (session.wasConnected) return reconnect(session);
+        if (peer.connectionState === 'failed') return leave(t('Could not connect the video call.'), 'error');
+        status(t('Reconnecting'));
+      }
       if (peer.connectionState === 'connected') {
+        session.wasConnected = true;
+        clearTimeout(session.reconnectTimer);
+        session.reconnectUntil = undefined;
         status(t('In call'), 'live');
         showRemote(session);
       }
@@ -2038,6 +2082,7 @@ function listen(current) {
     if (current.localSpeech) current.recognition.start(current.call.stream.getAudioTracks()[0]);
     else current.recognition.start();
     current.listening = true;
+    current.listenStarted = Date.now();
   } catch {
     current.listening = false;
     if (!speechHiccup(current, 'could not start')) speechUnavailable(current, t('could not start'));
@@ -2067,6 +2112,9 @@ function speechRecovered(current) {
   current.lastHeard = Date.now();
 }
 
+// Android ends a recognition session after 5 minutes, even mid-sentence, so start a new one early.
+const sessionExpiring = current => Date.now() - current.listenStarted > 200_000;
+
 // Android's recognizer can go silent without reporting an error. If there was sound, then about
 // 10 seconds of quiet, and still no text for 40 seconds, restart it. Called every 5 seconds;
 // waiting for quiet means a restart doesn't cut off someone who is talking.
@@ -2079,8 +2127,10 @@ function restartIfStalled(current, peak) {
   current.lastHeard ||= Date.now();
   current.quietChecks = peak < 0.03 ? (current.quietChecks || 0) + 1 : 0;
   if (peak > 0.05 && !voiceIsSpeaking()) current.heardSound = true;
-  if (!current.heardSound || current.quietChecks < 2 || Date.now() - current.lastHeard < 40_000) return;
-  diag('recognition-stalled');
+  if (current.quietChecks < 2) return;
+  const expiring = sessionExpiring(current);
+  if (!expiring && (!current.heardSound || Date.now() - current.lastHeard < 40_000)) return;
+  diag(expiring ? 'recognition-renewed' : 'recognition-stalled');
   current.heardSound = false;
   current.quietChecks = 0;
   current.lastHeard = Date.now();
@@ -2132,6 +2182,11 @@ async function toggleCaptions() {
     const onText = text => {
       diag('heard', `chars=${text.trim().length}`);
       speechRecovered(current);
+      // A phrase just finished, so this is the safest moment to renew an Android session near its limit.
+      if (android && current.listening && sessionExpiring(current)) {
+        diag('recognition-renewed', 'after-phrase');
+        current.recognition.abort();
+      }
       if (captionSession !== current) return diag('drop', 'captions-session-changed');
       if (!current.call.stream.getAudioTracks()[0].enabled) return diag('drop', 'mic-muted');
       if (!text.trim()) return diag('drop', 'empty');
@@ -2982,5 +3037,21 @@ async function scanInvite() {
 
 get('join-link').addEventListener('click', scanInvite);
 window.addEventListener('pagehide', () => leave(t('You left the call')));
+document.addEventListener('visibilitychange', () => { if (call) diag('app', document.hidden ? 'hidden' : 'visible'); });
+
+// The Android app can keep one page open for days. Reload it for a new version, but only while idle.
+const buildVersion = 'dev'; // Replaced by build-site.js.
+const idle = () => !call && !ui.start.disabled && !document.hidden && get('incoming-call').hidden
+  && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input, textarea, select');
+async function updateWhenIdle() {
+  if (buildVersion === 'dev' || !idle()) return;
+  try {
+    const result = await fetch('/version', { cache: 'no-store' });
+    const latest = result.ok && (await result.text()).trim();
+    if (latest && latest !== buildVersion && idle()) location.reload();
+  } catch {}
+}
+setInterval(updateWhenIdle, 60_000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(updateWhenIdle, 3000); });
 lobby();
 setupContacts();

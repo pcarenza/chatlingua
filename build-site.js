@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile, copyFile } from 'node:fs/promises';
 const files = [
   ['/', 'index.html', 'text/html'],
@@ -15,6 +16,11 @@ const files = [
 const assets = Object.fromEntries(await Promise.all(files.map(async ([path, name, type]) => [
   path, { type, body: await readFile(name, 'utf8') },
 ])));
+// Open pages compare this with /version to notice a new deployment.
+const version = createHash('sha256').update(JSON.stringify(assets)).digest('hex').slice(0, 16);
+if (!assets['/app.js'].body.includes("const buildVersion = 'dev';")) throw new Error('buildVersion is missing from app.js');
+assets['/app.js'].body = assets['/app.js'].body.replace("const buildVersion = 'dev';", "const buildVersion = '" + version + "';");
+assets['/version'] = { type: 'text/plain', body: version };
 await mkdir('dist/server', { recursive: true });
 const worker = (await readFile('worker.js', 'utf8')).replace("import { assets } from './assets.js';", () => 'const assets = ' + JSON.stringify(assets) + ';');
 await writeFile('dist/server/index.js', worker);
