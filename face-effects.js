@@ -16,7 +16,17 @@ export const FACE_EFFECTS = [
   { id: 'clown-nose', label: 'Clown nose', kind: 'overlay' },
   { id: 'cat', label: 'Cat', kind: 'overlay' },
   { id: 'dog', label: 'Dog', kind: 'overlay' },
+  { id: 'rainbow', label: 'Rainbow mouth', kind: 'overlay' },
+  { id: 'fire', label: 'Fire breath', kind: 'overlay' },
+  { id: 'flowers', label: 'Flower crown', kind: 'overlay' },
+  { id: 'butterflies', label: 'Butterflies', kind: 'overlay' },
+  { id: 'lasers', label: 'Laser eyes', kind: 'overlay' },
+  { id: 'tears', label: 'Cartoon tears', kind: 'overlay' },
+  { id: 'potato', label: 'Potato', kind: 'overlay' },
+  { id: 'mouth-eyes', label: 'Mouth eyes', kind: 'overlay' },
+  { id: 'face-swap', label: 'Face swap', kind: 'overlay' },
   { id: 'emoji', label: 'Emoji', kind: 'overlay' },
+  { id: 'baby', label: 'Baby face', kind: 'warp' },
   { id: 'big-eyes', label: 'Big eyes', kind: 'warp' },
   { id: 'big-mouth', label: 'Big mouth', kind: 'warp' },
   { id: 'tiny-face', label: 'Tiny face', kind: 'warp' },
@@ -33,6 +43,8 @@ export const MAX_WARP_SLOTS = 6;
 // Landmark indices (468-point mesh) that effects use; only these are smoothed.
 const L = { eyeROuter: 33, eyeRInner: 133, eyeLOuter: 263, eyeLInner: 362, noseTip: 1, noseBase: 2, lipTop: 0, lipInnerTop: 13, lipInnerBottom: 14, lipBottom: 17, forehead: 10, chin: 152, cheekR: 234, cheekL: 454, mouthR: 61, mouthL: 291 };
 const KEYS = Object.values(L);
+// Mouth opening that triggers effects; a toothy smile measures about 0.07.
+const MOUTH_OPEN = 0.1;
 
 // ---- Loading ----------------------------------------------------------------------------------------------
 
@@ -214,6 +226,11 @@ export function warpSlots(effect, faces, w, h, data, types) {
       add(g.eyeL, g.io * 0.42, 0.6, 0, a);
     }
     if (effect === 'alien') add(mid(g.chin, g.mouth), g.faceH * 0.5, -0.55, 0, a);
+    if (effect === 'baby') {
+      add(g.eyeR, g.io * 0.45, 0.65, 0, a);
+      add(g.eyeL, g.io * 0.45, 0.65, 0, a);
+      add(mid(g.chin, g.mouth), g.faceH * 0.5, -0.45, 0, a);
+    }
     if (effect === 'big-mouth') add(g.mouth, g.io * 0.75, 0.55, 0, a);
     if (effect === 'tiny-face') add(g.center, g.faceH * 0.85, -0.5, 0, a);
     if (effect === 'big-head') add(g.center, g.faceH * 1.15, 0.45, 0, a);
@@ -542,28 +559,535 @@ const drawers = {
   },
 };
 
-// Draws the overlay effect `effect` on every visible face. `emoji` is used by the emoji effect.
-export function drawFaceOverlay(ctx, effect, faces, w, h, emoji = defaultEmoji) {
+// ---- Playful overlays -------------------------------------------------------------------------------------
+
+const TAU = Math.PI * 2;
+const hash = n => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
+
+function star(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.quadraticCurveTo(x, y, x, y + r);
+  ctx.quadraticCurveTo(x, y, x - r, y);
+  ctx.quadraticCurveTo(x, y, x, y - r);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function flower(ctx, x, y, r, petals, color, rot) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = 'rgba(0,0,0,.25)';
+  ctx.lineWidth = Math.max(1, r * 0.06);
+  for (let p = 0; p < petals; p++) {
+    ctx.rotate(TAU / petals);
+    ctx.beginPath();
+    ctx.ellipse(0, -r * 0.55, r * 0.32, r * 0.5, 0, 0, TAU);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#ffd23f';
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.28, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+}
+
+function flameTongue(ctx, len, wid, sway) {
+  ctx.beginPath();
+  ctx.moveTo(-wid / 2, 0);
+  ctx.quadraticCurveTo(-wid * 0.6 + sway * 0.5, len * 0.55, sway, len);
+  ctx.quadraticCurveTo(wid * 0.6 + sway * 0.5, len * 0.55, wid / 2, 0);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function teardrop(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r * 1.6);
+  ctx.quadraticCurveTo(x + r * 1.1, y, x, y + r);
+  ctx.quadraticCurveTo(x - r * 1.1, y, x, y - r * 1.6);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// Reused offscreen canvases for the pasted-feature effects (never allocated per frame).
+const SNAP_EFFECTS = new Set(['potato', 'mouth-eyes', 'face-swap']);
+const SNAP_MAX = 960, PATCH = 160;
+let snapCanvas = null, snapCtx = null, patchCanvas = null, patchCtx = null, patchMask = null;
+
+function makeCanvas(w, h) {
+  if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    return c;
+  }
+  return new OffscreenCanvas(w, h);
+}
+
+// Copies the frame as it is before any overlay is drawn, shrunk if large. Shared by every face of the frame.
+function captureSnapshot(ctx, env) {
+  const source = ctx.canvas;
+  if (!source) return;
+  const k = Math.min(1, SNAP_MAX / Math.max(env.w, env.h));
+  const sw = Math.max(1, Math.round(env.w * k)), sh = Math.max(1, Math.round(env.h * k));
+  if (!snapCanvas) { snapCanvas = makeCanvas(sw, sh); snapCtx = snapCanvas.getContext('2d'); }
+  if (snapCanvas.width !== sw) snapCanvas.width = sw;
+  if (snapCanvas.height !== sh) snapCanvas.height = sh;
+  snapCtx.clearRect(0, 0, sw, sh);
+  snapCtx.drawImage(source, 0, 0, sw, sh);
+  env.snap = snapCanvas;
+  env.k = sw / env.w;
+}
+
+// Cuts the oval-feathered region `src` ({x, y, w, h, rot} in frame pixels) out of the snapshot and draws it into `dst`.
+function pastePatch(ctx, env, src, dst) {
+  if (!env.snap || !(src.w > 1) || !(src.h > 1) || !(dst.w > 1) || !(dst.h > 1)) return;
+  if (!patchCanvas) {
+    patchCanvas = makeCanvas(PATCH, PATCH);
+    patchCtx = patchCanvas.getContext('2d');
+    patchMask = patchCtx.createRadialGradient(PATCH / 2, PATCH / 2, 0, PATCH / 2, PATCH / 2, PATCH / 2);
+    patchMask.addColorStop(0, 'rgba(0,0,0,1)');
+    patchMask.addColorStop(0.55, 'rgba(0,0,0,1)');
+    patchMask.addColorStop(1, 'rgba(0,0,0,0)');
+  }
+  const r = Math.hypot(src.w, src.h) / 2;
+  const x0 = Math.max(0, Math.floor(src.x - r)), y0 = Math.max(0, Math.floor(src.y - r));
+  const x1 = Math.min(env.w, Math.ceil(src.x + r)), y1 = Math.min(env.h, Math.ceil(src.y + r));
+  if (x1 <= x0 || y1 <= y0) return;
+  const k = env.k;
+  patchCtx.setTransform(1, 0, 0, 1, 0, 0);
+  patchCtx.globalCompositeOperation = 'source-over';
+  patchCtx.clearRect(0, 0, PATCH, PATCH);
+  patchCtx.translate(PATCH / 2, PATCH / 2);
+  patchCtx.rotate(-src.rot);
+  patchCtx.scale(PATCH / src.w, PATCH / src.h);
+  patchCtx.drawImage(env.snap, x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k, x0 - src.x, y0 - src.y, x1 - x0, y1 - y0);
+  patchCtx.setTransform(1, 0, 0, 1, 0, 0);
+  patchCtx.globalCompositeOperation = 'destination-in';
+  patchCtx.fillStyle = patchMask;
+  patchCtx.fillRect(0, 0, PATCH, PATCH);
+  patchCtx.globalCompositeOperation = 'source-over';
+  ctx.save();
+  ctx.translate(dst.x, dst.y);
+  ctx.rotate(dst.rot);
+  ctx.drawImage(patchCanvas, -dst.w / 2, -dst.h / 2, dst.w, dst.h);
+  ctx.restore();
+}
+
+// Source box (in frame pixels) of the person's live mouth.
+function mouthBox(g) {
+  const c = mid(g.P(L.lipTop), g.P(L.lipBottom));
+  const w = Math.max(g.mouthW * 1.5, g.io * 0.6);
+  const h = Math.max(g.mouthW * 0.6, dist(g.P(L.lipTop), g.P(L.lipBottom)) * 1.5 + g.mouthW * 0.25);
+  return { x: c.x, y: c.y, w, h, rot: g.roll };
+}
+
+function eyeBox(g, eye) {
+  return { x: eye.x, y: eye.y, w: g.io * 0.85, h: g.io * 0.58, rot: g.roll };
+}
+
+const RAINBOW = ['#ff3b3b', '#ff9a1f', '#ffe53b', '#3fd35a', '#3b9cff', '#8a5bff'];
+const FLOWER_COLORS = ['#ff6fa5', '#ffffff', '#ffd23f', '#b57bff', '#ff8a3d', '#6ec6ff'];
+
+Object.assign(drawers, {
+  rainbow(ctx, g, env) {
+    const now = env.now;
+    // Big sparkly cartoon eyes, always shown.
+    for (const [eye, side] of [[g.eyeR, 0], [g.eyeL, 1]]) {
+      ctx.save();
+      ctx.translate(eye.x, eye.y);
+      ctx.rotate(g.roll);
+      const r = g.io * 0.27;
+      ctx.fillStyle = '#fff';
+      ctx.strokeStyle = '#2a1a5e';
+      ctx.lineWidth = Math.max(1.5, r * 0.12);
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#4b2bb8';
+      ctx.beginPath();
+      ctx.arc(0, r * 0.05, r * 0.62, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = '#0d0624';
+      ctx.beginPath();
+      ctx.arc(0, r * 0.05, r * 0.34, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(-r * 0.25, -r * 0.2, r * 0.2, 0, TAU);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(r * 0.22, r * 0.25, r * 0.1, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = '#ffe85c';
+      star(ctx, r * 1.0, -r * 0.95, r * 0.4 * (0.6 + 0.4 * Math.sin(now * 0.006 + side * 2)));
+      ctx.restore();
+    }
+    const s = clamp((g.open - MOUTH_OPEN) / 0.06, 0, 1);
+    if (!s) return;
+    const m = g.mouth, len = env.h - m.y;
+    if (len < 4) return;
+    const N = 14, xs = [], ws = [], ys = [];
+    for (let i = 0; i <= N; i++) {
+      const t = i / N;
+      ys.push(m.y + t * len);
+      xs.push(m.x + Math.sin(t * 5 - now * 0.006) * g.mouthW * 0.35 * t);
+      ws.push(g.mouthW * (0.9 + 0.5 * t));
+    }
+    ctx.globalAlpha *= s;
+    for (let b = 0; b < RAINBOW.length; b++) {
+      const a = b / 6 - 0.5 - 0.004, c = (b + 1) / 6 - 0.5 + 0.004;
+      ctx.fillStyle = RAINBOW[b];
+      ctx.beginPath();
+      for (let i = 0; i <= N; i++) { if (i) ctx.lineTo(xs[i] + a * ws[i], ys[i]); else ctx.moveTo(xs[i] + a * ws[i], ys[i]); }
+      for (let i = N; i >= 0; i--) ctx.lineTo(xs[i] + c * ws[i], ys[i]);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#fff6a8';
+    for (let i = 0; i < 5; i++) {
+      const t = (now * 0.0004 + i / 5) % 1, idx = Math.min(N, Math.round(t * N));
+      const x = xs[idx] + Math.sin(i * 3.1) * ws[idx] * 0.7;
+      star(ctx, x, ys[idx], g.mouthW * 0.16 * Math.sin(Math.PI * t));
+    }
+  },
+
+  fire(ctx, g, env) {
+    const now = env.now;
+    ctx.save();
+    ctx.translate(g.forehead.x, g.forehead.y);
+    ctx.rotate(g.roll);
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side * g.faceW * 0.27, -g.faceH * 0.08);
+      ctx.scale(side, 1);
+      ctx.rotate(0.3);
+      const bw = g.faceW * 0.12, hh = g.faceH * 0.2;
+      ctx.fillStyle = '#e0262c';
+      ctx.strokeStyle = '#7a0d12';
+      ctx.lineWidth = Math.max(1.5, bw * 0.12);
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-bw / 2, 0);
+      ctx.quadraticCurveTo(-bw * 0.3, -hh * 0.6, bw * 0.4, -hh);
+      ctx.quadraticCurveTo(bw * 0.15, -hh * 0.4, bw / 2, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+    const a = clamp((g.open - MOUTH_OPEN) / 0.05, 0, 1);
+    if (!a) return;
+    const s = clamp((g.open - MOUTH_OPEN) / 0.25, 0, 1);
+    const base = g.faceH * (0.35 + 0.9 * s);
+    ctx.translate(g.mouth.x, g.mouth.y);
+    ctx.rotate(g.roll);
+    ctx.globalAlpha *= a;
+    const layers = [['#e8321a', 5, 1], ['#ff8a1f', 4, 0.78], ['#ffd84a', 3, 0.5]];
+    layers.forEach(([color, n, scale], li) => {
+      ctx.fillStyle = color;
+      for (let i = 0; i < n; i++) {
+        const flick = 0.75 + 0.25 * Math.abs(Math.sin(now * 0.012 + i * 1.7 + li * 0.9));
+        ctx.save();
+        ctx.rotate((i - (n - 1) / 2) * 0.3);
+        flameTongue(ctx, base * scale * flick, g.mouthW * 0.45 * (0.6 + 0.8 * s) * (0.9 + 0.3 * scale), Math.sin(now * 0.01 + i * 2 + li) * g.mouthW * 0.12);
+        ctx.restore();
+      }
+    });
+  },
+
+  flowers(ctx, g, env) {
+    const now = env.now;
+    ctx.translate(g.forehead.x, g.forehead.y);
+    ctx.rotate(g.roll);
+    const N = 9, curveY = u => g.faceH * (-0.07 + 0.14 * u * u);
+    ctx.strokeStyle = '#3f9a4a';
+    ctx.lineWidth = Math.max(2, g.faceW * 0.03);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i <= 24; i++) {
+      const u = i / 12 - 1, x = u * g.faceW * 0.52;
+      if (i) ctx.lineTo(x, curveY(u)); else ctx.moveTo(x, curveY(u));
+    }
+    ctx.stroke();
+    for (let k = 0; k < N; k++) {
+      const u = k / (N - 1) * 2 - 1, x = u * g.faceW * 0.52, y = curveY(u);
+      const tangent = Math.atan2(g.faceH * 0.24 * u, g.faceW * 0.52);
+      ctx.fillStyle = k % 2 ? '#2f8a3b' : '#48b055';
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(tangent + side * 0.9);
+        ctx.beginPath();
+        ctx.ellipse(g.faceW * 0.06, 0, g.faceW * 0.075, g.faceW * 0.03, 0, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    for (let k = 0; k < N; k++) {
+      const u = k / (N - 1) * 2 - 1, x = u * g.faceW * 0.52, y = curveY(u);
+      const r = g.faceW * (0.07 + 0.05 * hash(k + 1)) * (1 + 0.04 * Math.sin(now * 0.003 + k));
+      flower(ctx, x, y, r, 5 + Math.floor(hash(k + 7) * 2), FLOWER_COLORS[(k * 5) % FLOWER_COLORS.length], hash(k + 3) * TAU);
+    }
+  },
+
+  butterflies(ctx, g, env) {
+    const now = env.now;
+    ctx.translate(g.forehead.x, g.forehead.y);
+    ctx.rotate(g.roll);
+    const colors = [['#ff8a3d', '#ffd23f'], ['#4aa8ff', '#9be7ff'], ['#c45bff', '#ffa6e8'], ['#ff5d8f', '#ffd1dc']];
+    colors.forEach(([c1, c2], i) => {
+      const theta = now * (0.0007 + 0.00015 * i) + i * TAU / 4;
+      const x = Math.cos(theta) * g.faceW * (0.62 + 0.08 * i);
+      const y = -g.faceH * 0.14 - Math.abs(Math.sin(theta)) * g.faceH * 0.34 + Math.sin(now * 0.004 + i) * g.faceH * 0.02;
+      const sz = g.faceW * (0.12 + 0.015 * (i % 2));
+      const flap = 0.3 + 0.7 * Math.abs(Math.cos(now * 0.014 + i * 1.3));
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.sin(theta) * 0.3 * Math.sign(Math.cos(theta) || 1));
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.scale(side * flap, 1);
+        ctx.fillStyle = c1;
+        ctx.strokeStyle = 'rgba(40,20,50,.7)';
+        ctx.lineWidth = Math.max(1, sz * 0.05);
+        ctx.beginPath();
+        ctx.ellipse(sz * 0.55, -sz * 0.3, sz * 0.6, sz * 0.5, 0.4, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(sz * 0.4, sz * 0.4, sz * 0.4, sz * 0.34, -0.4, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = c2;
+        ctx.beginPath();
+        ctx.arc(sz * 0.6, -sz * 0.35, sz * 0.18, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = '#2a1a30';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, sz * 0.09, sz * 0.5, 0, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    });
+  },
+
+  lasers(ctx, g, env) {
+    const now = env.now;
+    const len = Math.hypot(env.w, env.h) * 1.2;
+    const f = 1 + 1.2 * clamp((g.open - MOUTH_OPEN) / 0.1, 0, 1);
+    ctx.lineCap = 'round';
+    for (const [eye, side] of [[g.eyeR, -1], [g.eyeL, 1]]) {
+      const ang = side > 0 ? g.roll + 0.3 : g.roll + Math.PI - 0.3;
+      const pulse = 1 + 0.08 * Math.sin(now * 0.03 + side);
+      const ex = eye.x + Math.cos(ang) * len, ey = eye.y + Math.sin(ang) * len;
+      for (const [color, k] of [['rgba(255,40,40,.25)', 0.3], ['rgba(255,60,60,.6)', 0.16], ['rgba(255,235,235,.95)', 0.06]]) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(1.5, g.io * k * f * pulse);
+        ctx.beginPath();
+        ctx.moveTo(eye.x, eye.y);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+      }
+      const r = g.io * 0.3 * f * pulse;
+      const grad = ctx.createRadialGradient(eye.x, eye.y, 0, eye.x, eye.y, r);
+      grad.addColorStop(0, 'rgba(255,255,255,.95)');
+      grad.addColorStop(0.35, 'rgba(255,70,70,.7)');
+      grad.addColorStop(1, 'rgba(255,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(eye.x, eye.y, r, 0, TAU);
+      ctx.fill();
+    }
+  },
+
+  tears(ctx, g, env) {
+    const now = env.now;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const [eye, out] of [[g.eyeR, -1], [g.eyeL, 1]]) {
+      ctx.save();
+      ctx.translate(eye.x, eye.y);
+      ctx.rotate(g.roll);
+      const N = 12, endY = g.io * 0.12 + g.faceH * 0.85;
+      let ex = 0;
+      const path = () => {
+        ctx.beginPath();
+        for (let i = 0; i <= N; i++) {
+          const t = i / N;
+          const x = out * g.io * 0.12 * t + Math.sin(t * 7 - now * 0.008) * g.io * 0.04 * t;
+          const y = g.io * 0.12 + t * g.faceH * 0.85;
+          ex = x;
+          if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+        }
+      };
+      ctx.strokeStyle = 'rgba(110,195,255,.85)';
+      ctx.lineWidth = Math.max(2, g.io * 0.2);
+      path();
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,.85)';
+      ctx.lineWidth = Math.max(1, g.io * 0.06);
+      ctx.setLineDash([g.io * 0.15, g.io * 0.25]);
+      ctx.lineDashOffset = -now * 0.15;
+      path();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(110,195,255,.9)';
+      ctx.beginPath();
+      ctx.arc(0, g.io * 0.1, g.io * 0.13, 0, TAU);
+      ctx.fill();
+      for (let k = 0; k < 3; k++) {
+        const phase = (now * 0.0007 + k / 3) % 1;
+        ctx.save();
+        ctx.globalAlpha *= 1 - phase;
+        ctx.fillStyle = '#8fd3ff';
+        teardrop(ctx, ex + (k - 1) * g.io * 0.08, endY + phase * g.faceH * 0.3, g.io * 0.09 * (1 - phase * 0.5));
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+  },
+
+  potato(ctx, g, env) {
+    ctx.save();
+    ctx.translate(g.center.x, g.center.y);
+    ctx.rotate(g.roll);
+    const rx = g.faceW * 0.8, ry = g.faceH * 0.78;
+    const grad = ctx.createRadialGradient(-rx * 0.3, -ry * 0.35, ry * 0.1, 0, 0, ry * 1.1);
+    grad.addColorStop(0, '#e2b878');
+    grad.addColorStop(1, '#a9783c');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#6e4a22';
+    ctx.lineWidth = Math.max(2, rx * 0.04);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (let i = 0; i <= 40; i++) {
+      const th = i / 40 * TAU, v = 1 + 0.05 * Math.sin(3 * th + 1) + 0.035 * Math.sin(5 * th + 2);
+      const x = Math.cos(th) * rx * v, y = Math.sin(th) * ry * v;
+      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(90,60,25,.55)';
+    for (const [sx, sy, sr] of [[-0.45, -0.55, 0.05], [0.1, -0.7, 0.04], [0.5, -0.45, 0.06], [-0.7, 0.1, 0.045], [0.72, 0.15, 0.05], [-0.5, 0.65, 0.04], [0.45, 0.7, 0.05], [0.0, 0.85, 0.035]]) {
+      ctx.beginPath();
+      ctx.ellipse(sx * rx, sy * ry, sr * rx * 1.3, sr * rx, 0.4, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+    const grow = 1.3;
+    for (const eye of [g.eyeR, g.eyeL]) {
+      const src = eyeBox(g, eye);
+      pastePatch(ctx, env, src, { x: eye.x, y: eye.y, w: src.w * grow, h: src.h * grow, rot: g.roll });
+    }
+    const m = mouthBox(g);
+    pastePatch(ctx, env, m, { x: m.x, y: m.y, w: m.w * 1.25, h: m.h * 1.25, rot: g.roll });
+  },
+
+  'mouth-eyes'(ctx, g, env) {
+    const m = mouthBox(g);
+    const w = g.io * 1.35, h = Math.min(g.io * 1.1, w * m.h / m.w * 1.15);
+    for (const eye of [g.eyeR, g.eyeL]) pastePatch(ctx, env, m, { x: eye.x, y: eye.y, w, h, rot: g.roll });
+  },
+
+  'face-swap'(ctx, g, env) {
+    if (env.geoms.length < 2) {
+      ctx.translate(g.forehead.x, g.forehead.y - g.faceH * 0.3);
+      ctx.rotate(g.roll);
+      const s = g.faceH * 0.1;
+      ctx.lineWidth = Math.max(1.5, s * 0.16);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = side < 0 ? '#ffd36b' : '#ffb8a0';
+        ctx.strokeStyle = '#5a3a1a';
+        ctx.beginPath();
+        ctx.arc(side * s * 2, 0, s, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#5a3a1a';
+        for (const e of [-1, 1]) { ctx.beginPath(); ctx.arc(side * s * 2 + e * s * 0.35, -s * 0.2, s * 0.1, 0, TAU); ctx.fill(); }
+        ctx.beginPath();
+        ctx.arc(side * s * 2, s * 0.1, s * 0.4, 0.2, Math.PI - 0.2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#fff';
+      ctx.fillStyle = '#fff';
+      ctx.lineWidth = Math.max(1.5, s * 0.2);
+      for (const dir of [1, -1]) {
+        const y = -dir * s * 0.5, x1 = dir * s * 0.6;
+        ctx.beginPath();
+        ctx.moveTo(-x1, y);
+        ctx.quadraticCurveTo(0, y - dir * s * 0.5, x1, y);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x1 + dir * s * 0.1, y);
+        ctx.lineTo(x1 - dir * s * 0.2, y - s * 0.28);
+        ctx.lineTo(x1 - dir * s * 0.2, y + s * 0.28);
+        ctx.closePath();
+        ctx.fill();
+      }
+      return;
+    }
+    const o = env.geoms[(env.index + 1) % env.geoms.length];
+    if (o === g) return;
+    const src = { x: o.center.x, y: o.center.y + o.faceH * 0.02, w: o.faceW * 1.0, h: o.faceH * 1.05, rot: o.roll };
+    const dst = { x: g.center.x, y: g.center.y + g.faceH * 0.02, w: g.faceW * 1.05, h: g.faceH * 1.1, rot: g.roll };
+    pastePatch(ctx, env, src, dst);
+  },
+});
+
+// Drawing a large emoji as text is slow, so draw it once and reuse the picture.
+const EMOJI_BOX = 512, EMOJI_FONT = 380;
+let emojiCanvas, emojiDrawn;
+function emojiImage(emoji) {
+  if (emojiDrawn === emoji) return emojiCanvas;
+  emojiCanvas ||= makeCanvas(EMOJI_BOX, EMOJI_BOX);
+  const ctx = emojiCanvas.getContext('2d');
+  ctx.clearRect(0, 0, EMOJI_BOX, EMOJI_BOX);
+  ctx.font = EMOJI_FONT + 'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji","Twemoji Mozilla",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(emoji, EMOJI_BOX / 2, EMOJI_BOX / 2 + EMOJI_FONT * 0.06);
+  emojiDrawn = emoji;
+  return emojiCanvas;
+}
+
+// Draws the overlay effect `effect` on every visible face. `emoji` is used by the emoji effect; `now` drives animation.
+export function drawFaceOverlay(ctx, effect, faces, w, h, emoji = defaultEmoji, now = performance.now()) {
   const fn = effect === 'emoji' ? null : drawers[effect];
   if (!fn && effect !== 'emoji') return;
+  const geoms = [];
   for (const face of faces) {
     const g = geometry(face, w, h);
-    if (!(g.faceH > 4)) continue;
+    if (g.faceH > 4) geoms.push(g);
+  }
+  const env = { now, w, h, geoms, index: 0, snap: null, k: 1 };
+  // Pasted-feature effects sample one snapshot of the untouched frame, taken before any face is drawn.
+  if (SNAP_EFFECTS.has(effect) && geoms.length && (effect !== 'face-swap' || geoms.length > 1)) captureSnapshot(ctx, env);
+  geoms.forEach((g, index) => {
+    env.index = index;
     ctx.save();
     ctx.globalAlpha = g.alpha;
     try {
-      if (fn) fn(ctx, g);
+      if (fn) fn(ctx, g, env);
       else {
         const size = Math.max(g.faceW, g.faceH * 0.95) * 1.32;
         ctx.translate(g.center.x, g.center.y);
         ctx.rotate(g.roll);
-        ctx.font = size + 'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji","Twemoji Mozilla",sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(emoji, 0, size * 0.06);
+        const box = size * EMOJI_BOX / EMOJI_FONT;
+        ctx.drawImage(emojiImage(emoji), -box / 2, -box / 2, box, box);
       }
     } finally {
       ctx.restore();
     }
-  }
+  });
 }

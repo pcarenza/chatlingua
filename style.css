@@ -445,3 +445,21 @@ body.in-call .controls #effects[aria-pressed="true"] { background: var(--accent)
   .emoji-grid { grid-template-columns: none; }
   .emoji-grid button { width: 40px; padding: 0; }
 }
+
+/* Original text under a translated chat message */
+.chat-message .chat-original { margin-top: .35rem; padding-top: .35rem; border-top: 1px solid color-mix(in srgb, currentColor 30%, transparent); font-size: .9em; opacity: .8; }
+@media (pointer: coarse) { .chat-message { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } }
+
+/* Music and videos in chat */
+#media-attach { flex: none; display: grid; place-items: center; width: 44px; min-width: 44px; min-height: 44px; padding: 0; }
+#media-attach .icon { display: grid; width: 24px; height: 24px; }
+#media-attach .icon svg { width: 100%; height: 100%; }
+.chat-media-name, .chat-media-status { display: block; }
+.chat-media-status { margin-top: .3rem; font-size: .85em; opacity: .85; }
+.chat-media { display: block; width: 16rem; max-width: 100%; margin-top: .4rem; }
+video.chat-media { max-height: 40dvh; border-radius: 8px; background: #000; }
+
+/* Android picture-in-picture: only the partner's video */
+body.android-pip { background: #000; }
+body.android-pip *, body.android-pip *::before, body.android-pip *::after { visibility: hidden !important; }
+body.android-pip #remote { visibility: visible !important; position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 2147483647; background: #000; }

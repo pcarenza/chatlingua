@@ -20,6 +20,7 @@ import android.util.Base64;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
@@ -67,8 +68,10 @@ public final class MainActivity extends Activity {
     private static final int NOTIFICATION_PERMISSION = 2;
     private static final int STICKER_PICK = 3;
     private static final int STICKER_FILES = 4;
+    private static final int WEB_FILE_CHOOSER = 5;
     private static final String STICKER_FOLDER = "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers";
     private final AtomicBoolean stickerImporting = new AtomicBoolean(false);
+    private ValueCallback<Uri[]> fileChooser;
     private String[] pendingCall;
     private boolean pageLoaded;
     private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
@@ -154,6 +157,28 @@ public final class MainActivity extends Activity {
             @Override public void onPermissionRequestCanceled(PermissionRequest request) {
                 if (pendingPermission == request) pendingPermission = null;
             }
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                finishFileChooser(null);
+                fileChooser = callback;
+                List<String> types = new ArrayList<>();
+                String[] accept = params.getAcceptTypes();
+                if (accept != null) for (String entry : accept) {
+                    if (entry == null) continue;
+                    for (String type : entry.split(",")) {
+                        type = type.trim();
+                        if (type.contains("/")) types.add(type);
+                    }
+                }
+                try {
+                    Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+                    if (!types.isEmpty()) pick.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
+                    startActivityForResult(pick, WEB_FILE_CHOOSER);
+                } catch (RuntimeException e) {
+                    finishFileChooser(null);
+                }
+                return true;
+            }
         });
         audioManager = getSystemService(AudioManager.class);
         audioManager.registerAudioDeviceCallback(deviceCallback, null);
@@ -211,8 +236,25 @@ public final class MainActivity extends Activity {
         stickerImporting.set(false);
     }
 
+    // Completes the pending web file chooser exactly once; the callback must always be answered.
+    private void finishFileChooser(Uri[] uris) {
+        ValueCallback<Uri[]> callback = fileChooser;
+        fileChooser = null;
+        if (callback != null) callback.onReceiveValue(uris);
+    }
+
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == WEB_FILE_CHOOSER) {
+            List<Uri> chosen = new ArrayList<>();
+            if (result == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {
+                    for (int i = 0; i < data.getClipData().getItemCount(); i++) chosen.add(data.getClipData().getItemAt(i).getUri());
+                } else if (data.getData() != null) chosen.add(data.getData());
+            }
+            finishFileChooser(chosen.isEmpty() ? null : chosen.toArray(new Uri[0]));
+            return;
+        }
         if (code == STICKER_FILES) {
             List<Uri> uris = new ArrayList<>();
             if (result == RESULT_OK && data != null) {
@@ -433,6 +475,7 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge {
+        @JavascriptInterface public boolean canPickFiles() { return true; }
         @JavascriptInterface public void speak(long id, String text, String locale, float rate) {
             if (text == null || text.length() > 2000) { runOnUiThread(() -> reply("androidSpeakEnd", id, "")); return; }
             runOnUiThread(() -> {
@@ -556,8 +599,28 @@ public final class MainActivity extends Activity {
                 requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
             });
         }
+        @JavascriptInterface public void callStarted() {
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                callActive = true;
+                try { startForegroundService(new Intent(MainActivity.this, CallService.class)); } catch (RuntimeException ignored) {}
+                try { setPictureInPictureParams(pipParams(true)); } catch (RuntimeException ignored) {}
+            });
+        }
+        @JavascriptInterface public String appVersion() {
+            try {
+                android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                return info.versionName + " (" + info.getLongVersionCode() + ")";
+            } catch (PackageManager.NameNotFoundException | RuntimeException e) { return ""; }
+        }
         @JavascriptInterface public void callEnded() {
-            runOnUiThread(() -> { if (!isDestroyed() && (routedAudio || changedAudioMode)) clearAudioOutput(); });
+            runOnUiThread(() -> {
+                callActive = false;
+                if (isDestroyed()) return;
+                try { stopService(new Intent(MainActivity.this, CallService.class)); } catch (RuntimeException ignored) {}
+                try { setPictureInPictureParams(pipParams(false)); } catch (RuntimeException ignored) {}
+                if (routedAudio || changedAudioMode) clearAudioOutput();
+            });
         }
         @JavascriptInterface public void importStickers() {
             if (!stickerImporting.compareAndSet(false, true)) return;
@@ -604,6 +667,28 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean callActive;
+
+    private android.app.PictureInPictureParams pipParams(boolean autoEnter) {
+        return new android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(new android.util.Rational(9, 16))
+            .setAutoEnterEnabled(autoEnter)
+            .setSeamlessResizeEnabled(false)
+            .build();
+    }
+
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (callActive && !isInPictureInPictureMode()) {
+            try { enterPictureInPictureMode(pipParams(true)); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean mode, android.content.res.Configuration config) {
+        super.onPictureInPictureModeChanged(mode, config);
+        if (!isDestroyed()) web.evaluateJavascript("globalThis.androidPictureInPicture?.(" + mode + ")", null);
+    }
+
     @Override protected void onPause() {
         super.onPause();
         CookieManager.getInstance().flush();
@@ -619,6 +704,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (live == this) live = null;
         CallNotifications.cancel(this);
+        stopService(new Intent(this, CallService.class));
         speechId = 0;
         stopSpeech();
         audioManager.unregisterAudioDeviceCallback(deviceCallback);
@@ -627,6 +713,7 @@ public final class MainActivity extends Activity {
         if (translator != null) translator.close();
         if (tts != null) tts.shutdown();
         CookieManager.getInstance().flush();
+        finishFileChooser(null);
         web.destroy();
         super.onDestroy();
     }

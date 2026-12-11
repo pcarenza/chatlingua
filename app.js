@@ -719,6 +719,12 @@ function translatePendingChat(session) {
       const translated = await translateText(translator, entry.text);
       if (call !== session || entry.translating !== target || ui.target.value !== target || !translated?.trim()) return;
       entry.body.textContent = translated;
+      const record = chatRecords.get(message.dataset.id);
+      if (record) {
+        record.translated = true;
+        renderOriginal(record);
+        if (selectedChat === record) selectChat(record);
+      }
       if (entry.preview?.isConnected) entry.preview.querySelector('.preview-text').textContent = translated;
       const language = translator.online ? t('{language}, translated online', { language: languages[target] }) : languages[target];
       entry.sender.textContent = t('{sender} · {language}', { sender: t('Partner'), language });
@@ -747,6 +753,8 @@ function updateChatAvailability() {
   ui['chat-status'].textContent = ready ? '' : t('Chat opens when your call connects.');
   ui['chat-status'].hidden = Boolean(ready);
   get('sticker-toggle').disabled = !ready;
+  get('media-attach').disabled = !ready;
+  get('partner-diagnostics').disabled = !ready;
   if (!ready) closeStickerPicker();
 }
 
@@ -819,6 +827,7 @@ function validChatId(id) {
 
 function displayedText(record) {
   if (record.deleted) return t('Message deleted');
+  if (record.media) return mediaLabel(record.media);
   return record.sticker ? t('Sticker') : record.body.textContent;
 }
 
@@ -830,6 +839,39 @@ function snippet(text) {
 function senderName(record) {
   return record.fromSelf ? t('You') : t('Partner');
 }
+
+// Translated messages can also show what the partner actually wrote: one at a time from the message
+// menu, or always with the setting. A choice made on one message wins over the setting.
+const originalVisible = record => Boolean(record.translated && !record.deleted && (record.showOriginal ?? get('show-originals').checked));
+
+function renderOriginal(record) {
+  const log = ui['chat-messages'];
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+  record.article.querySelector('.chat-original')?.remove();
+  if (!originalVisible(record)) return;
+  const original = document.createElement('div');
+  original.className = 'chat-original';
+  original.dir = 'auto';
+  if (record.locale) original.lang = record.locale;
+  original.textContent = record.text;
+  record.body.after(original);
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+function toggleOriginal(record) {
+  record.showOriginal = !originalVisible(record);
+  selectChat(undefined);
+  renderOriginal(record);
+}
+
+try { get('show-originals').checked = localStorage.getItem('chatlingua-originals') === '1'; } catch {}
+get('show-originals').addEventListener('change', event => {
+  try { localStorage.setItem('chatlingua-originals', event.currentTarget.checked ? '1' : '0'); } catch {}
+  for (const record of chatRecords.values()) {
+    record.showOriginal = undefined;
+    renderOriginal(record);
+  }
+});
 
 function flashChatStatus(text) {
   const status = ui['chat-status'];
@@ -851,9 +893,11 @@ function selectChat(record) {
   record.article.setAttribute('aria-pressed', 'true');
   chatBar.replaceChildren();
   chatBar.setAttribute('aria-label', t('Message actions'));
-  const actions = [['Reply', replyToChat], ['Forward', record.sticker ? forwardSticker : forwardChat]];
+  const actions = [['Reply', replyToChat]];
+  if (!record.media || navigator.canShare) actions.push(['Forward', record.media ? forwardMedia : record.sticker ? forwardSticker : forwardChat]);
+  if (record.translated) actions.unshift([originalVisible(record) ? 'Hide original' : 'Show original', toggleOriginal]);
   if (record.fromSelf) {
-    if (!record.sticker) actions.push(['Edit', editChat]);
+    if (!record.sticker && !record.media) actions.push(['Edit', editChat]);
     actions.push(['Delete', deleteChat]);
   } else if (record.sticker && record.blob) actions.push(['Save sticker', saveSticker]);
   for (const [label, handler] of actions) {
@@ -944,6 +988,7 @@ function markDeleted(record) {
   record.article.removeAttribute('tabindex');
   record.article.querySelector('.chat-quote')?.remove();
   record.body.textContent = t('Message deleted');
+  renderOriginal(record);
   record.sender.textContent = senderName(record);
   record.sender.parentElement.querySelector('.chat-edited').textContent = '';
   refreshQuotes(record);
@@ -1008,7 +1053,7 @@ function addChatMessage(text, fromSelf, locale, options = {}) {
   if (!validChatId(id) || chatRecords.has(id)) id = newChatId();
   const sticker = Boolean(options.sticker);
   if (sticker) body.textContent = t('Sticker');
-  const record = { id, article: message, sender, body, fromSelf, text, locale, deleted: false, edited: false, sticker };
+  const record = { id, article: message, sender, body, fromSelf, text, locale, deleted: false, edited: false, sticker, media: options.media };
   message.dataset.id = id;
   const quoted = options.replyTo && chatRecords.get(options.replyTo);
   if (options.replyTo) {
@@ -1054,7 +1099,7 @@ function addChatMessage(text, fromSelf, locale, options = {}) {
 
 function handleChatEdit(session, message) {
   const record = validChatId(message.id) && chatRecords.get(message.id);
-  if (!record || record.fromSelf || record.deleted) return;
+  if (!record || record.fromSelf || record.deleted || record.media) return;
   if (typeof message.text !== 'string' || message.text.length > maxChatLength || !message.text.trim()) return;
   const text = message.text.trim();
   const locale = Object.hasOwn(languages, message.locale) ? message.locale : record.locale || session.remoteLocale;
@@ -1063,6 +1108,9 @@ function handleChatEdit(session, message) {
   record.text = text;
   record.locale = locale;
   record.body.textContent = text;
+  record.translated = false;
+  renderOriginal(record);
+  if (selectedChat === record) selectChat(record);
   record.sender.textContent = t('Partner');
   markEdited(record);
   if (old?.preview?.isConnected) old.preview.querySelector('.preview-text').textContent = text;
@@ -1112,7 +1160,7 @@ function handleChatSubmit(event) {
 }
 
 function handleChatLogClick(event) {
-  if (chatBar.contains(event.target)) return;
+  if (chatBar.contains(event.target) || event.target.closest?.('.chat-media')) return;
   const quote = event.target.closest?.('.chat-quote');
   if (quote?.dataset.target) {
     jumpToChat(quote.dataset.target);
@@ -1127,6 +1175,14 @@ function handleChatLogClick(event) {
 }
 
 ui['chat-messages'].addEventListener('click', handleChatLogClick);
+// Phones report a long press as a context menu; open the message menu instead of selecting text.
+ui['chat-messages'].addEventListener('contextmenu', event => {
+  if (!matchMedia('(pointer: coarse)').matches) return;
+  const record = chatRecords.get(event.target.closest?.('.chat-message')?.dataset.id);
+  if (!record || record.deleted) return;
+  event.preventDefault();
+  if (selectedChat !== record) selectChat(record);
+});
 ui['chat-messages'].addEventListener('keydown', event => {
   if (event.key === 'Escape' && selectedChat) {
     const article = selectedChat.article;
@@ -1385,6 +1441,8 @@ function releaseSticker(record) {
   if (record.url) URL.revokeObjectURL(record.url);
   record.url = undefined;
   record.blob = undefined;
+  record.channel?.close();
+  record.channel = undefined;
   const transfer = stickerTransfers.get(record.id);
   if (transfer) {
     clearTimeout(transfer.timer);
@@ -1514,6 +1572,182 @@ async function forwardSticker(record) {
   flashChatStatus(t('Could not forward this message.'));
 }
 
+// ---- Music and short videos: sent straight to the partner on their own data channel, so a large file
+// doesn't hold up captions and chat ----
+const mediaMaxBytes = 50_000_000;
+const mediaChunkBytes = 16_384;
+const mediaTypes = { mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'video/mp4' };
+const mediaLabel = media => (media.format === 'mp4' ? '🎬 ' : '🎵 ') + media.name;
+let mediaSending = false;
+
+// Looks at the file's first bytes, because phones often report the wrong type.
+async function mediaFormat(file) {
+  const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const text = String.fromCharCode(...bytes);
+  if (text.startsWith('ID3') || (bytes[0] === 0xff && (bytes[1] & 0xe6) === 0xe2)) return 'mp3';
+  if (text.slice(4, 8) !== 'ftyp' || text.slice(8, 10) === 'qt') return;
+  return /^M4[AB]/.test(text.slice(8, 11)) || file.type.startsWith('audio/') || /\.m4a$/i.test(file.name) ? 'm4a' : 'mp4';
+}
+
+function showMedia(record, blob) {
+  if (record.deleted) return;
+  const log = ui['chat-messages'];
+  const follow = record.fromSelf || log.scrollHeight - log.scrollTop - log.clientHeight < 200;
+  record.blob = blob;
+  record.url = URL.createObjectURL(blob);
+  const name = document.createElement('span');
+  name.className = 'chat-media-name';
+  name.textContent = mediaLabel(record.media);
+  const player = document.createElement(record.media.format === 'mp4' ? 'video' : 'audio');
+  player.className = 'chat-media';
+  player.controls = true;
+  player.playsInline = true;
+  player.preload = 'metadata';
+  player.setAttribute('aria-label', record.media.name);
+  player.addEventListener('play', () => {
+    for (const other of log.querySelectorAll('.chat-media')) if (other !== player) other.pause();
+  });
+  player.addEventListener('error', () => { if (record.url) mediaNote(record, t('This device can’t play this file.')); });
+  if (follow) player.addEventListener('loadedmetadata', () => { log.scrollTop = log.scrollHeight; }, { once: true });
+  player.src = record.url;
+  record.body.replaceChildren(name, player);
+}
+
+function mediaNote(record, text) {
+  if (record.deleted) return;
+  record.body.querySelector('.chat-media-status')?.remove();
+  if (!text) return;
+  const note = document.createElement('span');
+  note.className = 'chat-media-status';
+  note.textContent = text;
+  record.body.append(note);
+}
+
+function mediaProgress(record, done) {
+  const text = t(record.fromSelf ? 'Sending… {percent}%' : 'Receiving… {percent}%', { percent: Math.floor(done / record.media.size * 100) });
+  if (record.progress === text) return;
+  record.progress = text;
+  mediaNote(record, text);
+}
+
+async function sendMedia(file) {
+  const session = call;
+  if (session?.channel?.readyState !== 'open') return;
+  if (!session.remoteMedia) return flashChatStatus(t('Your partner needs the latest version of ChatLingua to receive files.'));
+  if (mediaSending) return flashChatStatus(t('Wait for the current file to finish sending.'));
+  if (file.size > mediaMaxBytes) return flashChatStatus(t('Files can be up to 50 MB.'));
+  mediaSending = true;
+  let record;
+  try {
+    const format = await mediaFormat(file).catch(() => undefined);
+    if (call !== session) return;
+    if (!format) return flashChatStatus(t('Choose an MP3, M4A or MP4 file.'));
+    const media = { format, name: file.name.slice(0, 120) || format, size: file.size };
+    const id = newChatId();
+    const replyTo = compose?.mode === 'reply' && chatRecords.has(compose.id) ? compose.id : undefined;
+    const channel = session.peer.createDataChannel('media');
+    addChatMessage(mediaLabel(media), true, undefined, { id, replyTo, media });
+    record = chatRecords.get(id);
+    record.channel = channel;
+    showMedia(record, file.slice(0, file.size, mediaTypes[format]));
+    if (compose?.mode === 'reply') clearCompose();
+    mediaProgress(record, 0);
+    diag('media-send', format + ' bytes=' + file.size);
+    const received = new Promise((resolve, reject) => {
+      channel.onmessage = event => { if (event.data === 'done') resolve(); };
+      channel.onclose = () => reject(new Error('closed'));
+    });
+    received.catch(() => {});
+    if (channel.readyState !== 'open') {
+      await Promise.race([new Promise(resolve => { channel.onopen = resolve; }), received]);
+    }
+    channel.send(JSON.stringify({ id, replyTo, ...media }));
+    for (let start = 0; start < file.size; start += 1_048_576) {
+      const block = await file.slice(start, start + 1_048_576).arrayBuffer();
+      for (let offset = 0; offset < block.byteLength; offset += mediaChunkBytes) {
+        await waitForDrain(channel);
+        channel.send(block.slice(offset, offset + mediaChunkBytes));
+        mediaProgress(record, Math.max(0, start + offset - channel.bufferedAmount));
+      }
+    }
+    await received;
+    channel.close();
+    mediaNote(record, '');
+    diag('media-sent');
+  } catch (error) {
+    diag('media-error', String(error.message).slice(0, 60));
+    if (record) mediaNote(record, t('File could not be sent.'));
+    record?.channel?.close();
+  } finally {
+    mediaSending = false;
+  }
+}
+
+function receiveMedia(session, channel) {
+  let record;
+  let parts = [];
+  let pending = 0;
+  let received = 0;
+  channel.binaryType = 'arraybuffer';
+  channel.onclose = () => {
+    if (record && received < record.media.size) mediaNote(record, t('File could not be received.'));
+  };
+  channel.onmessage = event => {
+    if (call !== session) return channel.close();
+    if (!record) {
+      let header;
+      try { header = JSON.parse(event.data); } catch {}
+      const { id, format, name, size, replyTo } = header || {};
+      if (!validChatId(id) || chatRecords.has(id) || !Object.hasOwn(mediaTypes, format) || typeof name !== 'string'
+        || !name || name.length > 120 || !Number.isInteger(size) || size < 12 || size > mediaMaxBytes) return channel.close();
+      const media = { format, name, size };
+      addChatMessage(mediaLabel(media), false, undefined, { id, replyTo: validChatId(replyTo) ? replyTo : undefined, media });
+      record = chatRecords.get(id);
+      record.channel = channel;
+      mediaProgress(record, 0);
+      return;
+    }
+    if (!(event.data instanceof ArrayBuffer) || received + event.data.byteLength > record.media.size) return channel.close();
+    parts.push(event.data);
+    received += event.data.byteLength;
+    pending += event.data.byteLength;
+    if (pending > 4_000_000) {
+      // Let the browser move what has arrived out of memory.
+      parts = [new Blob(parts)];
+      pending = 0;
+    }
+    if (received < record.media.size) return mediaProgress(record, received);
+    showMedia(record, new Blob(parts, { type: mediaTypes[record.media.format] }));
+    parts = [];
+    diag('media-received', record.media.format + ' bytes=' + received);
+    channel.send('done');
+  };
+}
+
+async function forwardMedia(record) {
+  selectChat(undefined);
+  if (!record.blob) return flashChatStatus(t('Could not forward this message.'));
+  const file = new File([record.blob], record.media.name, { type: mediaTypes[record.media.format] });
+  try {
+    if (!navigator.canShare({ files: [file] })) throw new Error('unsupported');
+    await navigator.share({ files: [file] });
+  } catch (error) {
+    if (error?.name !== 'AbortError') flashChatStatus(t('Could not forward this message.'));
+  }
+}
+
+get('media-attach').querySelector('.icon').innerHTML = icon('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>');
+get('media-attach').addEventListener('click', () => {
+  // Older Android builds cannot open a file picker.
+  if (android && typeof android.canPickFiles !== 'function') return flashChatStatus(t('Update the Android app to send music and videos.'));
+  get('media-file').click();
+});
+get('media-file').addEventListener('change', event => {
+  const [file] = event.currentTarget.files;
+  event.currentTarget.value = '';
+  if (file) sendMedia(file);
+});
+
 function sendCaption(session, message) {
   if (session.channel?.readyState === 'open') session.channel.send(JSON.stringify(message));
 }
@@ -1634,7 +1868,8 @@ function connectChannel(session, channel) {
     if (call !== session) return;
     updateChatAvailability();
     get('add-call-contact').disabled = false;
-    sendCaption(session, { type: 'language', locale: ui.spoken.value });
+    // media: this version can receive files on a separate data channel.
+    sendCaption(session, { type: 'language', locale: ui.spoken.value, media: 1, web: buildVersion, app: appVersion });
     diag('channel-open', `spoken=${ui.spoken.value} source=${ui.source.value} target=${ui.target.value}`);
   };
   channel.onclose = () => {
@@ -1667,8 +1902,18 @@ function connectChannel(session, channel) {
       }
       if (message?.type === 'chat-edit') return handleChatEdit(session, message);
       if (message?.type === 'chat-delete') return handleChatDelete(message);
+      if (message?.type === 'diag-request') return answerDiagnosticsRequest(session);
+      if (message.type === 'diag-code' && typeof message.code === 'string') {
+        const code = message.code.replace(/[^\w-]/g, '').slice(0, 20);
+        get('partner-diagnostics-status').textContent = code ? t('Partner’s diagnostics code: {code}', { code }) : t('Your partner could not send diagnostics.');
+      }
       if (!message || !Object.hasOwn(languages, message.locale)) return;
       if (message.type === 'language') {
+        if (message.media) session.remoteMedia = true;
+        if (typeof message.web === 'string' && !session.remoteVersion) {
+          session.remoteVersion = versionText(message.web, typeof message.app === 'string' ? message.app : '');
+          showVersions();
+        }
         session.remoteLocale = message.locale;
         if (!captionSession && ui.source.value !== message.locale) {
           ui.source.value = message.locale;
@@ -1809,6 +2054,7 @@ function leave(message, state = 'idle') {
   ui.remote.muted = false;
   setSwapped(false);
   android?.callEnded?.();
+  document.body.classList.remove('android-pip');
   ui.speaker.setAttribute('aria-pressed', 'true');
   ui.self.hidden = true;
   layoutPip();
@@ -1871,7 +2117,7 @@ async function start({ contact, incoming } = {}) {
     for (const track of session.stream.getTracks()) peer.addTrack(track, session.stream);
     if (facePref.id !== 'none') applyEffects();
     peer.ontrack = event => { ui.remote.srcObject = event.streams[0]; };
-    peer.ondatachannel = event => connectChannel(session, event.channel);
+    peer.ondatachannel = ({ channel }) => channel.label === 'media' ? receiveMedia(session, channel) : connectChannel(session, channel);
     peer.onicecandidate = event => {
       if (event.candidate && call === session) signal(session, 'candidate', event.candidate.toJSON()).catch(() => {});
     };
@@ -1884,6 +2130,8 @@ async function start({ contact, incoming } = {}) {
         status(t('Reconnecting'));
       }
       if (peer.connectionState === 'connected') {
+        // Keeps the call running (and offers picture-in-picture) when the Android app goes to the background.
+        if (!session.wasConnected) android?.callStarted?.();
         session.wasConnected = true;
         clearTimeout(session.reconnectTimer);
         session.reconnectUntil = undefined;
@@ -2273,26 +2521,56 @@ async function toggleCaptions() {
   }
 }
 
+// Uploads this device's diagnostics (never speech or chat text) and returns the short code.
+async function uploadDiagnostics() {
+  const report = {
+    sent: new Date().toISOString(),
+    app: android ? 'android-app' : 'browser',
+    bridge: android ? Object.keys(globalThis.ChatLinguaAndroid || {}).filter(key => typeof globalThis.ChatLinguaAndroid[key] === 'function').join(',') : '',
+    userAgent: navigator.userAgent,
+    interface: interfaceLocale,
+    languages: { spoken: ui.spoken.value, source: ui.source.value, target: ui.target.value },
+    inCall: Boolean(call), captionsOn: Boolean(captionSession), channel: call?.channel?.readyState || 'none',
+    speak: get('speak-captions').checked,
+    version: versionText(buildVersion, appVersion), partnerVersion: call?.remoteVersion || '',
+    log: diagLog,
+  };
+  const response = await fetch('/api/diagnostics', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) });
+  if (!response.ok) throw new Error();
+  const { code } = await response.json();
+  return code;
+}
+
+// Asks the partner's device to send its diagnostics; their code appears here.
+get('partner-diagnostics').addEventListener('click', () => {
+  if (call?.channel?.readyState !== 'open') return;
+  const status = get('partner-diagnostics-status');
+  status.textContent = t('Waiting for your partner…');
+  // Older versions don't answer.
+  setTimeout(() => {
+    if (status.textContent === t('Waiting for your partner…')) status.textContent = t('No answer. Your partner may need the latest version of ChatLingua.');
+  }, 30000);
+  sendCaption(call, { type: 'diag-request' });
+});
+
+async function answerDiagnosticsRequest(session) {
+  if (session.diagSending) return;
+  session.diagSending = true;
+  diag('partner-requested-diagnostics');
+  let code = '';
+  try { code = await uploadDiagnostics(); } catch {}
+  session.diagSending = false;
+  if (call === session) sendCaption(session, { type: 'diag-code', code });
+  get('diagnostics-status').textContent = code ? t('Your partner asked for diagnostics. Sent code: {code}', { code }) : '';
+}
+
 get('send-diagnostics').addEventListener('click', async event => {
   const button = event.currentTarget;
   const status = get('diagnostics-status');
   button.disabled = true;
   status.textContent = t('Sending…');
   try {
-    const report = {
-      sent: new Date().toISOString(),
-      app: android ? 'android-app' : 'browser',
-      bridge: android ? Object.keys(globalThis.ChatLinguaAndroid || {}).filter(key => typeof globalThis.ChatLinguaAndroid[key] === 'function').join(',') : '',
-      userAgent: navigator.userAgent,
-      interface: interfaceLocale,
-      languages: { spoken: ui.spoken.value, source: ui.source.value, target: ui.target.value },
-      inCall: Boolean(call), captionsOn: Boolean(captionSession), channel: call?.channel?.readyState || 'none',
-      speak: get('speak-captions').checked,
-      log: diagLog,
-    };
-    const response = await fetch('/api/diagnostics', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) });
-    if (!response.ok) throw new Error();
-    const { code } = await response.json();
+    const code = await uploadDiagnostics();
     status.textContent = t('Sent. Tell the developer this code: {code}', { code });
   } catch {
     status.textContent = t('Could not send diagnostics. Try again.');
@@ -2349,7 +2627,7 @@ ui['chat-close'].addEventListener('click', () => openChat(false, true));
   };
   panel.addEventListener('pointerdown', event => {
     // Leave the text box, buttons and sticker grid alone so typing and tapping still work.
-    if (event.target.closest('input, textarea, button, .sticker-picker, .chat-actions')) return;
+    if (event.target.closest('input, textarea, button, .sticker-picker, .chat-actions, .chat-media')) return;
     start(event, 'hide');
   });
   pull.addEventListener('pointerdown', event => start(event, 'show'));
@@ -3041,6 +3319,24 @@ document.addEventListener('visibilitychange', () => { if (call) diag('app', docu
 
 // The Android app can keep one page open for days. Reload it for a new version, but only while idle.
 const buildVersion = 'dev'; // Replaced by build-site.js.
+
+// Versions for troubleshooting: this device's are shown in Settings, and the partner's once their call data arrives.
+function androidAppVersion() {
+  if (!android) return '';
+  try { if (typeof android.appVersion === 'function') return String(android.appVersion()).slice(0, 40); } catch {}
+  return typeof android.canPickFiles === 'function' ? '0.1.4' : t('older than 0.1.4');
+}
+const appVersion = androidAppVersion();
+function versionText(web, app) {
+  const site = t('Web {version}', { version: String(web).replace(/[^\w.-]/g, '').slice(0, 8) || '?' });
+  return app ? site + ' · ' + t('Android app {version}', { version: String(app).slice(0, 40) }) : site + ' · ' + t('browser');
+}
+function showVersions() {
+  get('version-self').textContent = t('This device: {version}', { version: versionText(buildVersion, appVersion) });
+  get('version-partner').textContent = call?.remoteVersion ? t('Partner: {version}', { version: call.remoteVersion }) : '';
+}
+showVersions();
+globalThis.androidPictureInPicture = active => document.body.classList.toggle('android-pip', Boolean(active));
 const idle = () => !call && !ui.start.disabled && !document.hidden && get('incoming-call').hidden
   && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input, textarea, select');
 async function updateWhenIdle() {

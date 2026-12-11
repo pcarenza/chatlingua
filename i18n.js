@@ -20,6 +20,29 @@ Import cancelled.|Importación cancelada.|Importation annulée.|Importação can
 Could not import stickers.|No se pudieron importar los stickers.|Impossible d’importer les stickers.|Não foi possível importar as figurinhas.
 No stickers yet. Add them in Settings.|Aún no hay stickers. Añádelos en Ajustes.|Pas encore de stickers. Ajoutez-en dans les réglages.|Ainda não há figurinhas. Adicione-as nas Configurações.
 Sticker could not be received.|No se pudo recibir el sticker.|Impossible de recevoir le sticker.|Não foi possível receber a figurinha.
+Send music or video|Enviar música o vídeo|Envoyer de la musique ou une vidéo|Enviar música ou vídeo
+Sending… {percent}%|Enviando… {percent} %|Envoi… {percent} %|Enviando… {percent}%
+Receiving… {percent}%|Recibiendo… {percent} %|Réception… {percent} %|Recebendo… {percent}%
+This device can’t play this file.|Este dispositivo no puede reproducir este archivo.|Cet appareil ne peut pas lire ce fichier.|Este dispositivo não consegue reproduzir este arquivo.
+Your partner needs the latest version of ChatLingua to receive files.|La otra persona necesita la última versión de ChatLingua para recibir archivos.|Votre interlocuteur a besoin de la dernière version de ChatLingua pour recevoir des fichiers.|A outra pessoa precisa da versão mais recente do ChatLingua para receber arquivos.
+Wait for the current file to finish sending.|Espera a que termine de enviarse el archivo actual.|Attendez la fin de l’envoi du fichier en cours.|Aguarde o envio do arquivo atual terminar.
+Files can be up to 50 MB.|Los archivos pueden tener hasta 50 MB.|Les fichiers peuvent faire jusqu’à 50 Mo.|Os arquivos podem ter até 50 MB.
+Choose an MP3, M4A or MP4 file.|Elige un archivo MP3, M4A o MP4.|Choisissez un fichier MP3, M4A ou MP4.|Escolha um arquivo MP3, M4A ou MP4.
+File could not be sent.|No se pudo enviar el archivo.|Impossible d’envoyer le fichier.|Não foi possível enviar o arquivo.
+File could not be received.|No se pudo recibir el archivo.|Impossible de recevoir le fichier.|Não foi possível receber o arquivo.
+Update the Android app to send music and videos.|Actualiza la app de Android para enviar música y vídeos.|Mettez à jour l’application Android pour envoyer de la musique et des vidéos.|Atualize o app Android para enviar músicas e vídeos.
+Web {version}|Web {version}|Web {version}|Web {version}
+Android app {version}|App de Android {version}|Application Android {version}|App Android {version}
+browser|navegador|navigateur|navegador
+older than 0.1.4|anterior a 0.1.4|antérieure à 0.1.4|anterior à 0.1.4
+This device: {version}|Este dispositivo: {version}|Cet appareil : {version}|Este dispositivo: {version}
+Partner: {version}|La otra persona: {version}|Votre interlocuteur : {version}|A outra pessoa: {version}
+Get partner’s diagnostics|Obtener diagnóstico de la otra persona|Obtenir le diagnostic de votre interlocuteur|Obter diagnóstico da outra pessoa
+Waiting for your partner…|Esperando a la otra persona…|En attente de votre interlocuteur…|Aguardando a outra pessoa…
+Your partner asked for diagnostics. Sent code: {code}|La otra persona pidió el diagnóstico. Código enviado: {code}|Votre interlocuteur a demandé un diagnostic. Code envoyé : {code}|A outra pessoa pediu o diagnóstico. Código enviado: {code}
+Partner’s diagnostics code: {code}|Código de diagnóstico de la otra persona: {code}|Code de diagnostic de votre interlocuteur : {code}|Código de diagnóstico da outra pessoa: {code}
+Your partner could not send diagnostics.|La otra persona no pudo enviar el diagnóstico.|Votre interlocuteur n’a pas pu envoyer le diagnostic.|A outra pessoa não conseguiu enviar o diagnóstico.
+No answer. Your partner may need the latest version of ChatLingua.|Sin respuesta. Puede que la otra persona necesite la última versión de ChatLingua.|Pas de réponse. Votre interlocuteur a peut-être besoin de la dernière version de ChatLingua.|Sem resposta. A outra pessoa pode precisar da versão mais recente do ChatLingua.
 Sticker could not be sent.|No se pudo enviar el sticker.|Impossible d’envoyer le sticker.|Não foi possível enviar a figurinha.
 Save sticker|Guardar sticker|Enregistrer le sticker|Salvar figurinha
 Sticker saved|Sticker guardado|Sticker enregistré|Figurinha salva
@@ -214,6 +237,19 @@ Translation failed for this phrase. Showing the original caption.|No se pudo tra
 The speaker’s language changed. Turn captions off, update “They speak”, and turn captions back on.|Cambió el idioma de tu interlocutor. Desactiva los subtítulos, actualiza su idioma y vuelve a activarlos.|La langue de votre interlocuteur a changé. Désactivez les sous-titres, choisissez sa langue puis réactivez-les.|O idioma da outra pessoa mudou. Desative as legendas, atualize o idioma dela e reative as legendas.
 A caption could not be translated. Listening for the next phrase.|No se pudo traducir un subtítulo. Esperando la siguiente frase.|Impossible de traduire un sous-titre. En attente de la phrase suivante.|Não foi possível traduzir uma legenda. Aguardando a próxima frase.
 Speech recognition paused for a moment. Reconnecting.|El reconocimiento de voz se pausó un momento. Reconectando.|La reconnaissance vocale s’est interrompue un instant. Reconnexion.|O reconhecimento de voz pausou por um momento. Reconectando.
+Show original|Mostrar original|Afficher l’original|Mostrar original
+Hide original|Ocultar original|Masquer l’original|Ocultar original
+Show original text with translated chat messages|Mostrar el texto original junto a los mensajes traducidos|Afficher le texte original avec les messages traduits|Mostrar o texto original junto com as mensagens traduzidas
+Rainbow mouth|Boca arcoíris|Bouche arc-en-ciel|Boca de arco-íris
+Fire breath|Aliento de fuego|Souffle de feu|Sopro de fogo
+Flower crown|Corona de flores|Couronne de fleurs|Coroa de flores
+Butterflies|Mariposas|Papillons|Borboletas
+Laser eyes|Ojos láser|Yeux laser|Olhos de laser
+Cartoon tears|Lágrimas|Larmes|Lágrimas
+Potato|Patata|Patate|Batata
+Mouth eyes|Ojos de boca|Yeux-bouches|Olhos de boca
+Face swap|Cambio de caras|Échange de visages|Troca de rostos
+Baby face|Cara de bebé|Visage de bébé|Rosto de bebê
 Turn captions off and back on to retry.|Desactiva y vuelve a activar los subtítulos para reintentar.|Désactivez puis réactivez les sous-titres pour réessayer.|Desative e reative as legendas para tentar novamente.
 Open the call in Google Chrome and turn captions on to retry.|Abre la llamada en Google Chrome y activa los subtítulos para reintentar.|Ouvrez l’appel dans Google Chrome et activez les sous-titres pour réessayer.|Abra a chamada no Google Chrome e ative as legendas para tentar novamente.
 Your speech could not be transcribed ({reason}). Incoming captions are still on.|No se pudo transcribir tu voz ({reason}). Los subtítulos entrantes siguen activos.|Impossible de transcrire votre voix ({reason}). Les sous-titres entrants restent activés.|Não foi possível transcrever sua fala ({reason}). As legendas recebidas continuam ativas.

@@ -104,6 +104,8 @@
           </div>
           <form id="chat-form">
             <button id="sticker-toggle" type="button" aria-label="Stickers" aria-expanded="false" aria-controls="sticker-picker" hidden><span class="icon"></span></button>
+            <button id="media-attach" type="button" aria-label="Send music or video" disabled><span class="icon"></span></button>
+            <input id="media-file" type="file" accept=".mp3,.m4a,.mp4,audio/*,video/mp4" hidden>
             <label for="chat-input" class="visually-hidden">Message</label>
             <input id="chat-input" name="message" type="text" placeholder="Write a message" maxlength="1000" autocomplete="off" enterkeyhint="send" disabled>
             <button id="chat-send" type="submit" disabled>Send</button>
@@ -137,6 +139,7 @@
           <label>I speak <select id="spoken"></select></label>
           <label>They speak <select id="source"></select></label>
           <label>Show captions in <select id="target"></select></label>
+          <label class="check"><input id="show-originals" type="checkbox"> Show original text with translated chat messages</label>
           <div id="voice-settings" hidden>
             <label class="check"><input id="speak-captions" type="checkbox"> Speak translations aloud</label>
             <label>Partner’s voice while speaking <select id="speak-duck">
@@ -171,6 +174,10 @@
           <div id="history" role="log" aria-label="Caption history"></div>
           <button id="send-diagnostics" type="button">Send diagnostics</button>
           <p id="diagnostics-status" class="hint" role="status"></p>
+          <button id="partner-diagnostics" type="button" disabled>Get partner’s diagnostics</button>
+          <p id="partner-diagnostics-status" class="hint" role="status"></p>
+          <p id="version-self" class="hint" translate="no"></p>
+          <p id="version-partner" class="hint" translate="no"></p>
         </section>
       </aside>
     </div>

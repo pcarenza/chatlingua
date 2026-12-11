@@ -65,18 +65,45 @@ function d1Store(database) {
   };
 }
 
+// Relay (TURN) servers for calls. With a Cloudflare TURN key in the TURN_KEY_ID and TURN_KEY_API_TOKEN
+// secrets, short-lived logins are fetched from Cloudflare and reused for an hour; otherwise ICE_SERVERS is used.
+let relayCache;
+async function relayServers(env) {
+  const fallback = () => JSON.parse(env.ICE_SERVERS || '[{"urls":"stun:stun.l.google.com:19302"}]');
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return fallback();
+  if (relayCache && relayCache.until > Date.now()) return relayCache.servers;
+  try {
+    const response = await fetch('https://rtc.live.cloudflare.com/v1/turn/keys/' + env.TURN_KEY_ID + '/credentials/generate-ice-servers', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + env.TURN_KEY_API_TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ ttl: 86400 }),
+    });
+    if (!response.ok) throw new Error('TURN ' + response.status);
+    const servers = [].concat((await response.json()).iceServers || []).map(server => ({
+      ...server,
+      // Browsers block port 53, and trying it only slows connecting.
+      urls: [].concat(server.urls).filter(url => !/:53(\?|$)/.test(url)),
+    })).filter(server => server.urls.length);
+    if (!servers.length) throw new Error('TURN empty');
+    relayCache = { servers, until: Date.now() + 3_600_000 };
+    return servers;
+  } catch (error) {
+    console.log('relay', String(error.message).slice(0, 80));
+    return relayCache?.servers || fallback();
+  }
+}
+
 export async function handleRooms(request, env, store) {
   const url = new URL(request.url);
   const method = request.method;
   const now = Date.now();
   try {
-    const iceServers = JSON.parse(env.ICE_SERVERS || '[{"urls":"stun:stun.l.google.com:19302"}]');
     if (url.pathname === '/api/rooms' && method === 'POST') {
       const id = token();
       const host = member(now);
       const state = JSON.stringify({ host, guest: null });
       if (!await store.create(id, now, now + timeout, state)) return error('All rooms are in use. Try again shortly.', 503);
-      const created = { id, token: host.token, role: 'host', iceServers };
+      const created = { id, token: host.token, role: 'host', iceServers: await relayServers(env) };
       if (store.createCode) {
         try {
           for (let attempt = 0; attempt < 8; attempt++) {
@@ -124,7 +151,7 @@ export async function handleRooms(request, env, store) {
       if (joining) {
         if (room.guest) return error('This room already has two participants.', 409);
         room.guest = member(now);
-        data = { id, token: room.guest.token, role: 'guest', iceServers };
+        data = { id, token: room.guest.token, role: 'guest', iceServers: await relayServers(env) };
       } else {
         const authorization = request.headers.get('Authorization');
         const participant = [room.host, room.guest].find(person => person && authorization === 'Bearer ' + person.token);
@@ -181,7 +208,7 @@ export default {
         'Content-Type': asset.type + '; charset=utf-8',
         'Cache-Control': 'no-cache',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
+        'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
         'Referrer-Policy': 'no-referrer',
       } });
     }
