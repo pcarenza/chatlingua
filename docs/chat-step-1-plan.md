@@ -71,7 +71,7 @@ What this doesn't cover:
 ## Problems to fix along the way
 
 1. **Contact identity renewal.** Stage 1 implemented a rolling one-year cookie on authenticated contact-list reads. Verify that a returning browser retains the same contact code across its original expiry date.
-2. **Checking for calls uses a lot of requests.** An open app asks the server for incoming calls every 5 seconds, about 17,000 requests a day. Cloudflare's free plan allows 100,000 a day in total, so about six apps left open would use it up. Ringing should move to the new WebSocket, with a slow check as backup.
+2. **Idle call checks.** Each signed-in visible idle tab checks every 20 seconds (4,320 contact reads per day, previously 17,280). Hidden tabs use 30 seconds (2,880 per day, previously 5,760) and refresh on return. Six continuously visible idle tabs account for 25,920 daily polls before startup, resumes and other traffic. Incoming rings last 45 seconds.
 3. **Local testing has no contacts.** `npm start` doesn't include them, so this must be tested with `npm run dev:cloudflare`.
 
 ## Build order

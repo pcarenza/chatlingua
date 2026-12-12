@@ -525,14 +525,19 @@ function setupContacts() {
     if (/^[a-f0-9]{36}$/.test(answerRoom)) globalThis.chatlinguaCallAction('answer', answerRoom);
   }
   refreshContacts();
-  // Idle polling is how an incoming ring is noticed: ~3 s while visible, a bit slower in a background tab.
-  const idlePoll = () => {
-    if (contactState && !call) refreshContacts();
-    setTimeout(idlePoll, document.hidden ? 15000 : 5000);
+  // Stay below the 45-second ring lifetime without spending a request every five seconds.
+  let pollTimer;
+  const schedulePoll = () => {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => {
+      if (contactState && !call) refreshContacts();
+      schedulePoll();
+    }, document.hidden ? 30_000 : 20_000);
   };
-  setTimeout(idlePoll, 5000);
+  schedulePoll();
   document.addEventListener('visibilitychange', () => {
-    if (!call) refreshContacts();
+    if (!document.hidden && !call) refreshContacts();
+    schedulePoll();
   });
 }
 

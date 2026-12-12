@@ -14,9 +14,9 @@ before(async () => { if (!options.skip) browser = await launch(); });
 afterEach(() => browser?.clear());
 after(() => browser?.close());
 
-async function until(check, what) {
+async function until(check, what, attempts = 100) {
   let last;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < attempts; i++) {
     last = await check();
     if (last) return last;
     await sleep(100);
@@ -317,7 +317,7 @@ test('conversation screen shows offline delivery, unread counts and read ticks',
   assert.deepEqual([checks.requests, checks.creates, checks.calls, checks.maxActive, checks.destroys], [0, 2, 2, 1, 1]);
 });
 
-test('phone chat toggle, incoming call controls and draft restoration', options, async () => {
+test('phone chat toggle, incoming call controls and draft restoration', { ...options, timeout: 90_000 }, async () => {
   const openPhone = await browser.person();
   const caller = await openTab(await browser.person());
   const setup = await openPhone(base);
@@ -330,6 +330,12 @@ test('phone chat toggle, incoming call controls and draft restoration', options,
   await caller.save(code);
   await setup.close();
   const phone = await openPhone(base, { viewport: { width: 375, height: 812 }, init: () => {
+    window.contactReads = [];
+    const realFetch = window.fetch;
+    window.fetch = (...args) => {
+      if (args[0] === '/api/contacts') contactReads.push(performance.now());
+      return realFetch(...args);
+    };
     window.chatSockets = 0;
     window.WebSocket = class extends WebSocket {
       constructor(url, ...args) {
@@ -360,7 +366,7 @@ test('phone chat toggle, incoming call controls and draft restoration', options,
         code, room: room.id, hostToken: room.token,
       }) })).ok;
     }, code));
-    await until(() => phone.run(() => !document.querySelector('#incoming-call').hidden), 'incoming ring');
+    await until(() => phone.run(() => !document.querySelector('#incoming-call').hidden), 'incoming ring', 400);
     assert.ok(await phone.run(action => {
       const b = document.getElementById(action + '-call');
       b.focus();
@@ -368,6 +374,10 @@ test('phone chat toggle, incoming call controls and draft restoration', options,
       b.click();
       return focused;
     }, action));
+    if (action === 'decline') {
+      const gap = await phone.run(() => contactReads[1] - contactReads[0]);
+      assert.ok(gap >= 19_000 && gap < 45_000, 'idle contact poll is about 20s and within ring lifetime');
+    }
     if (action === 'decline') await until(() => phone.run(() => document.querySelector('#incoming-call').hidden), 'declined');
   }
   assert.ok(await phone.run(() => !document.querySelector('.conversation').open));
