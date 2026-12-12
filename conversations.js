@@ -1,0 +1,364 @@
+import { androidTranslator } from './android-bridge.js';
+import { safetyCode } from './chat-crypto.js';
+import { maxText, openChatStore } from './chat-store.js';
+import { createChatSync } from './chat-sync.js';
+import { browserTranslator, serverTranslator, translateText } from './translation.js';
+
+const blockedText = {
+  'not-contact': 'This person is no longer a contact.',
+  'not-mutual': '{name} needs to add you first.',
+  'no-device': '{name} needs to open saved chat first.',
+  full: 'Their inbox is full. Your message is queued.',
+};
+const delivery = {
+  queued: ['Queued', '◷'], sent: ['Sent', '✓'], delivered: ['Delivered', '✓✓'],
+  read: ['Read', '✓✓'], expired: ['Expired', '!'], failed: ['Failed', '!'],
+};
+const onlineSetting = 'chatlingua.savedChatOnlineTranslation';
+
+export function createConversations({ t, interfaceLocale, sourceLocale, targetLocale, showOriginal, canCall, callContact }) {
+  try {
+    if (localStorage.getItem('chatlingua.savedChat') !== '1') return;
+  } catch { return; }
+
+  const make = (tag, label, parent) => {
+    const node = document.createElement(tag);
+    if (label) node.textContent = t(label);
+    parent?.append(node);
+    return node;
+  };
+  const button = (label, parent, action) => {
+    const node = make('button', label, parent);
+    node.type = 'button';
+    node.onclick = action;
+    return node;
+  };
+  const dialog = make('dialog', '', document.body);
+  dialog.className = 'conversation';
+  const header = make('header', '', dialog);
+  const title = make('h2', '', header);
+  title.id = 'conversation-title';
+  dialog.setAttribute('aria-labelledby', title.id);
+  const dial = button('Call', header, () => {
+    if (!active || !canCall()) return;
+    callContact(active.contact);
+    close();
+  });
+  button('Close', header, () => close());
+  const status = make('p', '', dialog);
+  status.setAttribute('role', 'status');
+  const safety = make('details', '', dialog);
+  make('summary', 'Safety code', safety);
+  const codeText = make('p', '', safety);
+  const older = button('Load earlier messages', dialog, () => {
+    active.limit += 50;
+    refresh(true);
+  });
+  const log = make('div', '', dialog);
+  log.className = 'conversation-log';
+  log.setAttribute('role', 'log');
+  log.setAttribute('aria-label', t('Chat messages'));
+  log.tabIndex = 0;
+  const options = make('details', '', dialog);
+  make('summary', 'Translation', options);
+  if (!globalThis.ChatLinguaAndroid) {
+    const label = make('label', '', options);
+    const checkbox = make('input', '', label);
+    checkbox.type = 'checkbox';
+    checkbox.checked = localStorage.getItem(onlineSetting) === '1';
+    label.append(' ' + t('Allow online translation for saved chats'));
+    make('p', 'Online translation sends the message text to Cloudflare.', options);
+    checkbox.addEventListener('change', () => localStorage.setItem(onlineSetting, checkbox.checked ? '1' : '0'));
+  } else {
+    make('p', 'Saved messages are translated on this device.', options);
+  }
+  const form = make('form', '', dialog);
+  const context = make('div', '', form);
+  const input = make('textarea', '', form);
+  input.rows = 2;
+  input.maxLength = maxText;
+  input.required = true;
+  input.placeholder = t('Write a message');
+  input.setAttribute('aria-label', input.placeholder);
+  const send = make('button', 'Send', form);
+  const error = make('p', '', dialog);
+  error.setAttribute('role', 'alert');
+  error.hidden = true;
+
+  let profile, store, sync, active, online, ready;
+  let contacts = new Map();
+  let counts = {};
+  let unreadVersion = 0;
+  const buttons = new Map();
+  const showError = (message = '') => {
+    error.hidden = !message;
+    error.textContent = message && t(message);
+  };
+  function labelButton(node, contact) {
+    const count = counts[contact.code];
+    node.textContent = count ? t('Message ({count})', { count }) : t('Message');
+    node.setAttribute('aria-label', count
+      ? t('Message {name}, {count} unread', { name: contact.label, count })
+      : t('Message {name}', { name: contact.label }));
+  }
+  async function refreshUnread() {
+    const version = ++unreadVersion;
+    const latest = await store.unread();
+    if (version !== unreadVersion) return;
+    counts = latest;
+    for (const [code, node] of buttons) labelButton(node, contacts.get(code));
+  }
+  function close() {
+    active = undefined;
+    dialog.close();
+    log.replaceChildren();
+    codeText.textContent = '';
+    input.value = '';
+    setMode();
+  }
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    close();
+  });
+  function setMode(mode, message) {
+    context.replaceChildren();
+    if (active) {
+      active.mode = mode;
+      active.message = message;
+    }
+    send.textContent = t(mode === 'edit' ? 'Save' : 'Send');
+    if (!mode) return;
+    make('span', mode === 'edit' ? 'Editing message' : 'Replying to message', context);
+    if (mode === 'reply') make('blockquote', '', context).textContent = message.text;
+    button(mode === 'edit' ? 'Cancel editing' : 'Cancel reply', context, () => {
+      if (mode === 'edit') input.value = '';
+      setMode();
+      input.focus();
+    });
+    if (mode === 'edit') input.value = message.text;
+    input.focus();
+  }
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const screen = active;
+    const text = input.value.trim();
+    if (!screen || !text || send.disabled) return;
+    send.disabled = true;
+    input.readOnly = true;
+    showError();
+    try {
+      await ready;
+      const locale = sourceLocale();
+      if (screen.mode === 'edit') await sync.edit(screen.contact.code, screen.message.id, { text, locale });
+      else await sync.send(screen.contact.code, { text, locale, replyTo: screen.message?.id });
+      if (active === screen) {
+        input.value = '';
+        setMode();
+      }
+    } catch {
+      if (active === screen) showError('Could not save the message.');
+    } finally {
+      if (active === screen) {
+        send.disabled = false;
+        input.readOnly = false;
+        input.focus();
+      }
+    }
+  });
+
+  async function translate(message, body, toggle, original) {
+    let translator;
+    const source = message.locale.split('-')[0];
+    const target = targetLocale().split('-')[0];
+    toggle.disabled = true;
+    showError();
+    try {
+      if (globalThis.ChatLinguaAndroid) translator = await androidTranslator(source, target);
+      else {
+        try { translator = await browserTranslator(source, target); }
+        catch {
+          if (localStorage.getItem(onlineSetting) === '1' && body.isConnected) translator = serverTranslator(source, target);
+        }
+      }
+      if (!translator || !body.isConnected) throw new Error();
+      const translated = await translateText(translator, message.text);
+      if (!translated?.trim()) throw new Error();
+      body.textContent = translated;
+      if (translator.online) body.title = t('Translated online');
+      original.hidden = !showOriginal();
+      toggle.textContent = t(original.hidden ? 'Show original' : 'Hide original');
+      toggle.onclick = () => {
+        original.hidden = !original.hidden;
+        toggle.textContent = t(original.hidden ? 'Show original' : 'Hide original');
+      };
+    } catch {
+      if (body.isConnected) showError('Translation is unavailable.');
+    } finally {
+      translator?.destroy();
+      toggle.disabled = false;
+    }
+  }
+
+  function renderMessage(message, quoted) {
+    const mine = message.from === 'me';
+    const row = make('article');
+    row.className = 'chat-message' + (mine ? ' from-self' : '') + (message.deleted ? ' deleted' : '');
+    const meta = make('small', '', row);
+    const time = make('time', '', meta);
+    time.dateTime = new Date(message.at).toISOString();
+    time.textContent = new Date(message.at).toLocaleString(interfaceLocale, { dateStyle: 'short', timeStyle: 'short' });
+    if (message.edited && !message.deleted) meta.append(' · ' + t('edited'));
+    if (mine && !message.deleted && delivery[message.state]) {
+      const [label, ticks] = delivery[message.state];
+      const receipt = make('span', '', meta);
+      receipt.className = 'conversation-receipt';
+      receipt.dataset.state = message.state;
+      receipt.textContent = ticks;
+      receipt.title = t(label);
+      receipt.setAttribute('aria-label', t(label));
+    }
+    if (message.replyTo && !message.deleted) {
+      const quote = make('blockquote', '', row);
+      quote.textContent = quoted?.deleted ? t('Message deleted') : quoted?.text ?? t('Original message unavailable');
+    }
+    const body = make('div', '', row);
+    body.dir = 'auto';
+    body.textContent = message.deleted ? t('Message deleted')
+      : message.kind === 'key-changed' ? t('Your contact’s encryption key changed.')
+      : message.kind === 'unreadable' ? t('This message could not be decrypted.') : message.text;
+    if (message.kind || message.deleted) return row;
+
+    const original = make('div', '', row);
+    original.className = 'chat-original';
+    original.dir = 'auto';
+    original.hidden = true;
+    original.textContent = message.text;
+    const actions = make('footer', '', row);
+    button('Reply', actions, () => setMode('reply', message));
+    if (!mine && message.locale && message.locale.split('-')[0] !== targetLocale().split('-')[0]) {
+      const toggle = button('Translate', actions, () => translate(message, body, toggle, original));
+    }
+    if (mine) {
+      button('Edit', actions, () => setMode('edit', message));
+      button('Delete', actions, () => {
+        if (confirm(t('Delete this message for both of you?'))) act('remove', message.id);
+      });
+      if (['expired', 'failed'].includes(message.state)) button('Retry', actions, () => act('retry', message.id));
+    }
+    return row;
+  }
+
+  function act(action, id) {
+    const screen = active;
+    showError();
+    sync[action](screen.contact.code, id).catch(() => {
+      if (active === screen) showError('Could not save the message.');
+    });
+  }
+  async function refresh(loadingOlder = false) {
+    const screen = active;
+    if (!screen) return;
+    const version = ++screen.version;
+    try {
+      await ready;
+      const code = screen.contact.code;
+      const [history, peer] = await Promise.all([store.history(code, { limit: screen.limit + 1 }), store.contact(code)]);
+      const key = peer?.keys?.at(-1);
+      const safetyValue = key && await safetyCode(await store.identity(profile), { profile: code, key });
+      if (active !== screen || version !== screen.version) return;
+      title.textContent = screen.contact.label;
+      status.textContent = Object.hasOwn(blockedText, peer?.blocked)
+        ? t(blockedText[peer.blocked], { name: screen.contact.label })
+        : online ? '' : t('Offline. Messages will send when you reconnect.');
+      codeText.textContent = safetyValue || t('Available after exchanging messages.');
+      older.hidden = history.length <= screen.limit;
+      if (!older.hidden) history.shift();
+      const prevHeight = log.scrollHeight;
+      const prevTop = log.scrollTop;
+      const follow = prevHeight - prevTop - log.clientHeight < 35;
+      const byId = new Map(history.map(message => [message.id, message]));
+      const next = new Map();
+      let cursor = log.firstChild;
+      for (const message of history) {
+        const id = message.from + ':' + message.id;
+        const quote = byId.get(message.replyTo);
+        const signature = JSON.stringify([message, quote, targetLocale()]);
+        const old = screen.rows.get(id);
+        const row = old?.signature === signature ? old.row : renderMessage(message, quote);
+        if (old && old.row === cursor && old.row !== row) old.row.replaceWith(row);
+        else if (row !== cursor) log.insertBefore(row, cursor);
+        if (old && old.row !== row) old.row.remove();
+        cursor = row.nextSibling;
+        next.set(id, { row, signature });
+      }
+      for (const [id, { row }] of screen.rows) if (!next.has(id)) row.remove();
+      screen.rows = next;
+      if (loadingOlder) log.scrollTop = prevTop + log.scrollHeight - prevHeight;
+      else if (follow) log.scrollTop = log.scrollHeight;
+      if (!document.hidden && history.some(message => message.unread)) await sync.markRead(code);
+    } catch {
+      if (active === screen) showError('Could not load the conversation.');
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh();
+  });
+
+  return {
+    setContacts(state) {
+      contacts = new Map(state.contacts.map(contact => [contact.code, contact]));
+      for (const code of buttons.keys()) if (!contacts.has(code)) buttons.delete(code);
+      if (active) {
+        const updated = contacts.get(active.contact.code);
+        if (updated) active.contact = updated;
+        else close();
+      }
+      dial.disabled = !canCall();
+      if (active) title.textContent = active.contact.label;
+      if (profile === state.code && ready) return;
+      close();
+      sync?.stop();
+      store?.close();
+      sync = store = undefined;
+      counts = {};
+      online = false;
+      unreadVersion++;
+      profile = state.code;
+      const owner = profile;
+      ready = openChatStore().then(database => {
+        if (profile !== owner) return database.close();
+        store = database;
+        sync = createChatSync({ store, profile, onChange(code) {
+          refreshUnread().catch(() => {});
+          if (active?.contact.code === code) refresh();
+        }, onStatus(connected) {
+          online = connected;
+          refresh();
+        } });
+        sync.start();
+        return refreshUnread();
+      });
+      ready.catch(() => {});
+    },
+    contactButton(contact) {
+      const node = button('Message', null, () => {
+        const current = contacts.get(contact.code);
+        if (!current) return;
+        active = { contact: current, limit: 50, rows: new Map(), version: 0 };
+        title.textContent = current.label;
+        status.textContent = '';
+        older.hidden = true;
+        safety.open = options.open = false;
+        send.disabled = input.readOnly = false;
+        showError();
+        dialog.showModal();
+        input.focus();
+        refresh();
+      });
+      node.className = 'conversation-open';
+      buttons.set(contact.code, node);
+      labelButton(node, contact);
+      return node;
+    },
+  };
+}

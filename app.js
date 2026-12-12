@@ -1,3 +1,5 @@
+import { createConversations } from './conversations.js';
+import { browserTranslator, serverTranslator, translateText } from './translation.js';
 import { androidRecognition, androidStickerImport, androidTranslator, androidVoice } from './android-bridge.js';
 import { localizeInterface } from './i18n.js';
 import { createRinger } from './ringer.js';
@@ -366,10 +368,17 @@ globalThis.chatlinguaFcmToken = token => {
   else pendingFcmToken = token;
 };
 
+const conversations = createConversations({
+  t, interfaceLocale, sourceLocale: () => ui.spoken.value,
+  targetLocale: () => ui.target.value, showOriginal: () => get('show-originals').checked,
+  canCall: () => !call && !ui.start.disabled, callContact: contact => start({ contact }),
+});
+
 function renderContacts(state) {
   const list = get('contact-list');
   const unchanged = contactState && JSON.stringify(contactState.contacts) === JSON.stringify(state.contacts);
   contactState = state;
+  conversations?.setContacts(state);
   get('setup-contacts').hidden = true;
   get('contact-details').hidden = false;
   get('my-code').value = state.code;
@@ -411,6 +420,8 @@ function renderContacts(state) {
         get('contact-name').focus();
       });
       item.append(name, dial, rename, remove);
+      const message = conversations?.contactButton(contact);
+      if (message) item.append(message);
       list.append(item);
     }
   }
@@ -641,19 +652,10 @@ function getTranslator(session, source, target) {
       let translator;
       if (android) translator = await androidTranslator(source, target);
       else {
-        // A language-pack download can hang; after 10s give up on it and translate on the server instead.
-        const abort = new AbortController();
-        const timer = setTimeout(() => abort.abort(), 10_000);
         try {
-          translator = await Promise.race([
-            globalThis.Translator.create({ sourceLanguage: source, targetLanguage: target, signal: abort.signal }),
-            new Promise((_, reject) => abort.signal.addEventListener('abort', () => reject(new Error('timeout')))),
-          ]);
+          translator = await browserTranslator(source, target);
         } catch {
-          // No on-device translator (mobile browsers, Safari) or it stalled: translate on the server instead.
           translator = serverTranslator(source, target);
-        } finally {
-          clearTimeout(timer);
         }
       }
       if (call !== session || session.translation !== model) {
@@ -667,38 +669,6 @@ function getTranslator(session, source, target) {
     }
   })();
   return model.ready;
-}
-
-function serverTranslator(source, target) {
-  return {
-    online: true,
-    async translate(text) {
-      const response = await fetch('/api/translate', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text, source, target }),
-      });
-      if (!response.ok) throw new Error('Translation is unavailable.');
-      return (await response.json()).text;
-    },
-    destroy() {},
-  };
-}
-
-async function translateText(translator, text) {
-  if (!android || text.length <= 600) return translator.translate(text);
-  const characters = Array.from(text);
-  const parts = [];
-  while (characters.length) {
-    const limit = Math.min(characters.length, 300);
-    let split = limit;
-    if (limit < characters.length) {
-      while (split > 0 && !/\s/u.test(characters[split])) split--;
-      if (split === 0) split = limit;
-    }
-    parts.push(characters.splice(0, split).join(''));
-  }
-  const translated = await Promise.all(parts.map(part => translator.translate(part.trim())));
-  return translated.join(' ');
 }
 
 function translatePendingChat(session) {

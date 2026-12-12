@@ -14,6 +14,8 @@ const files = new Map([
   ['/chat-crypto.js', ['chat-crypto.js', 'text/javascript']],
   ['/chat-store.js', ['chat-store.js', 'text/javascript']],
   ['/chat-sync.js', ['chat-sync.js', 'text/javascript']],
+  ['/conversations.js', ['conversations.js', 'text/javascript']],
+  ['/translation.js', ['translation.js', 'text/javascript']],
   ['/sw.js', ['sw.js', 'text/javascript']],
   ['/vendor/qrcode.js', ['vendor/qrcode.js', 'text/javascript']],
   ['/vendor/jsQR.js', ['vendor/jsQR.js', 'text/javascript']],

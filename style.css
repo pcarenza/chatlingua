@@ -465,3 +465,33 @@ body.android-pip *, body.android-pip *::before, body.android-pip *::after { visi
 body.android-pip #remote { visibility: visible !important; position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 2147483647; background: #000; }
 
 body.in-call .app-update { display: none; }
+
+#contact-list li:has(.conversation-open) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.conversation {
+  box-sizing: border-box;
+  width: min(42rem, calc(100% - 1.5rem));
+  max-height: min(48rem, calc(100dvh - 1.5rem));
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: inherit;
+  background: var(--surface);
+}
+.conversation[open] { display: flex; flex-direction: column; gap: .6rem; }
+.conversation::backdrop { background: rgb(0 0 0 / .7); }
+.conversation header, .conversation footer { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.conversation h2 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.conversation p { margin: 0; }
+.conversation p:empty { display: none; }
+.conversation-log { display: flex; flex: 1 1 auto; min-height: 3rem; flex-direction: column; gap: .55rem; overflow-y: auto; overscroll-behavior: contain; }
+.conversation .chat-message { flex: none; align-self: start; cursor: auto; content-visibility: visible; }
+.conversation .from-self { align-self: end; }
+.conversation .chat-message footer { margin-top: .35rem; }
+.conversation .chat-message button { padding: .2rem .4rem; font-size: .8rem; }
+.conversation blockquote { margin: .25rem 0; padding-left: .5rem; border-left: 2px solid var(--accent); }
+.conversation-receipt { margin-inline-start: .65rem; color: var(--muted); font-weight: bold; }
+.conversation-receipt[data-state="read"] { color: var(--accent); }
+.conversation form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.conversation form div { grid-column: 1 / -1; }
+.conversation form div:empty { display: none; }
+.conversation textarea { padding: .5rem; resize: vertical; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }

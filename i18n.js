@@ -1,5 +1,36 @@
 // English source text | Spanish | French | Portuguese
 const translations = `
+Close|Cerrar|Fermer|Fechar
+Safety code|Código de seguridad|Code de sécurité|Código de segurança
+Load earlier messages|Cargar mensajes anteriores|Charger les messages précédents|Carregar mensagens anteriores
+Translation|Traducción|Traduction|Tradução
+Allow online translation for saved chats|Permitir la traducción en línea de los chats guardados|Autoriser la traduction en ligne des discussions enregistrées|Permitir tradução online das conversas salvas
+Online translation sends the message text to Cloudflare.|La traducción en línea envía el texto del mensaje a Cloudflare.|La traduction en ligne envoie le texte du message à Cloudflare.|A tradução online envia o texto da mensagem para a Cloudflare.
+Saved messages are translated on this device.|Los mensajes guardados se traducen en este dispositivo.|Les messages enregistrés sont traduits sur cet appareil.|As mensagens salvas são traduzidas neste dispositivo.
+Message ({count})|Mensaje ({count})|Message ({count})|Mensagem ({count})
+Message {name}|Enviar mensaje a {name}|Écrire à {name}|Enviar mensagem para {name}
+Message {name}, {count} unread|Enviar mensaje a {name}, {count} sin leer|Écrire à {name}, {count} non lus|Enviar mensagem para {name}, {count} não lidas
+Replying to message|Respondiendo al mensaje|Réponse au message|Respondendo à mensagem
+Could not save the message.|No se pudo guardar el mensaje.|Impossible d’enregistrer le message.|Não foi possível salvar a mensagem.
+Translated online|Traducido en línea|Traduit en ligne|Traduzido online
+Translation is unavailable.|La traducción no está disponible.|La traduction est indisponible.|A tradução está indisponível.
+Your contact’s encryption key changed.|Cambió la clave de cifrado de tu contacto.|La clé de chiffrement de votre contact a changé.|A chave de criptografia do seu contato mudou.
+This message could not be decrypted.|No se pudo descifrar este mensaje.|Ce message n’a pas pu être déchiffré.|Não foi possível descriptografar esta mensagem.
+Translate|Traducir|Traduire|Traduzir
+Retry|Reintentar|Réessayer|Tentar novamente
+Queued|En cola|En attente|Na fila
+Sent|Enviado|Envoyé|Enviada
+Delivered|Entregado|Distribué|Entregue
+Read|Leído|Lu|Lida
+Expired|Caducado|Expiré|Expirada
+Failed|Falló|Échec|Falhou
+This person is no longer a contact.|Esta persona ya no es un contacto.|Cette personne ne figure plus dans vos contacts.|Esta pessoa não está mais nos seus contatos.
+{name} needs to add you first.|{name} debe añadirte primero.|{name} doit d’abord vous ajouter.|{name} precisa adicionar você primeiro.
+{name} needs to open saved chat first.|{name} debe abrir primero el chat guardado.|{name} doit d’abord ouvrir les discussions enregistrées.|{name} precisa abrir as conversas salvas primeiro.
+Their inbox is full. Your message is queued.|Su bandeja está llena. Tu mensaje está en cola.|Sa boîte de réception est pleine. Votre message est en attente.|A caixa de entrada está cheia. Sua mensagem está na fila.
+Offline. Messages will send when you reconnect.|Sin conexión. Los mensajes se enviarán cuando te conectes.|Hors ligne. Les messages partiront à votre reconnexion.|Sem conexão. As mensagens serão enviadas quando você se reconectar.
+Available after exchanging messages.|Disponible después de intercambiar mensajes.|Disponible après un échange de messages.|Disponível depois de trocar mensagens.
+Could not load the conversation.|No se pudo cargar la conversación.|Impossible de charger la conversation.|Não foi possível carregar a conversa.
 ChatLingua — Video calls with live translation|ChatLingua — Videollamadas con traducción en directo|ChatLingua — Appels vidéo avec traduction en direct|ChatLingua — Videochamadas com tradução em tempo real
 Interface language|Idioma de la interfaz|Langue de l’interface|Idioma da interface
 Caption example|Ejemplo de subtítulos|Exemple de sous-titres|Exemplo de legendas

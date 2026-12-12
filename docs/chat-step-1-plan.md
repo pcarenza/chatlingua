@@ -1,6 +1,6 @@
 # Step 1 plan: chat that works without a call
 
-Status: stages 1 and 2 are built and tested locally, not deployed. Stages 3–5 are not started. Written 2026-12-12.
+Status: stages 1 and 2 are built and tested locally, not deployed. Stage 3 is in progress. Stages 4 and 5 are not started. Written 2026-12-12.
 
 ## Goal
 

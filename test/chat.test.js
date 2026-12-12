@@ -199,3 +199,76 @@ test('two tabs share one connection without repeats', options, async () => {
   await until(async () => (await texts(other, ben.code)).join() === 'From the second tab,Reply', 'the second tab to take over');
   assert.equal((await texts(ben, ana.code)).length, 2);
 });
+
+test('conversation screen shows offline delivery, unread counts and read ticks', options, async () => {
+  const [openAna, openBen] = [await browser.person(), await browser.person()];
+  const [setupAna, setupBen] = await Promise.all([openAna(base), openBen(base)]);
+  const setup = page => page.run(async () => {
+    localStorage.setItem('chatlingua.savedChat', '1');
+    return (await (await fetch('/api/contacts/profile', { method: 'POST', body: '{}' })).json()).code;
+  });
+  const [anaCode, benCode] = await Promise.all([setup(setupAna), setup(setupBen)]);
+  const save = (page, code, label) => page.run(async (code, label) => {
+    const response = await fetch('/api/contacts/save', { method: 'POST', body: JSON.stringify({ code, label }) });
+    return response.ok;
+  }, code, label);
+  assert.ok(await save(setupAna, benCode, 'Ben'));
+  assert.ok(await save(setupBen, anaCode, 'Ana'));
+  await Promise.all([setupAna.close(), setupBen.close()]);
+
+  const [ana, ben] = await Promise.all([openAna(base), openBen(base)]);
+  const start = page => until(() => page.run(() => {
+    const button = document.querySelector('.conversation-open');
+    button?.click();
+    return !!button;
+  }), 'opening the conversation');
+  const write = (page, text) => page.run(text => {
+    document.querySelector('.conversation textarea').value = text;
+    document.querySelector('.conversation form').requestSubmit();
+  }, text);
+  const seen = (page, text) => page.run(text =>
+    document.querySelector('.conversation-log').textContent.includes(text), text);
+  const receipt = (page, state) => page.run(state =>
+    [...document.querySelectorAll('.conversation-receipt')].at(-1)?.dataset.state === state, state);
+  await Promise.all([start(ana), start(ben)]);
+  await until(() => ben.run(() => document.querySelector('.conversation details p').textContent
+    && !document.querySelector('.conversation [role="status"]').textContent), 'Ben is connected');
+  await write(ana, 'Hello from the conversation');
+  await until(() => seen(ben, 'Hello from the conversation'), 'first message in the screen');
+  await ben.close();
+
+  await write(ana, 'Sent while Ben was away');
+  await until(() => receipt(ana, 'sent'), 'the offline message has one tick');
+  const back = await openBen(base);
+  await until(() => back.run(() => document.querySelector('.conversation-open')?.textContent === 'Message (1)'), 'unread badge');
+  await start(back);
+  await until(() => seen(back, 'Sent while Ben was away'), 'offline message in the screen');
+  const safety = page => page.run(() => document.querySelector('.conversation details p').textContent);
+  assert.match(await safety(back), /^(\d{5} ){7}\d{5}$/);
+  assert.equal(await safety(back), await safety(ana));
+  await until(() => receipt(ana, 'read'), 'read receipt in the screen');
+  await until(() => back.run(() => document.querySelector('.conversation-open').textContent === 'Message'), 'cleared unread badge');
+
+  await back.run(() => [...document.querySelectorAll('.conversation article:last-child button')]
+    .find(button => button.textContent === 'Reply').click());
+  await write(back, 'I am back');
+  await until(() => seen(ana, 'I am back'), 'reply in the screen');
+  assert.equal(await ana.run(() => document.querySelector('.conversation article:last-child blockquote').textContent),
+    'Sent while Ben was away');
+  await back.run(() => {
+    Object.defineProperty(globalThis, 'Translator', {
+      configurable: true, value: {
+        create: async () => ({ translate: async () => 'Traducción de prueba', destroy() {} }),
+      },
+    });
+    document.getElementById('target').value = 'es-ES';
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await until(() => back.run(() => {
+    const translate = [...document.querySelectorAll('.conversation article button')]
+      .find(button => button.textContent === 'Translate');
+    translate?.click();
+    return !!translate;
+  }), 'translation action');
+  await until(() => seen(back, 'Traducción de prueba'), 'translated text in the screen');
+});
