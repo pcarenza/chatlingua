@@ -72,18 +72,27 @@ export async function openChatStore(name = 'chatlingua-chat') {
 
   function applyEdit(messages, message, { text, locale, at }) {
     if (!message || message.deleted || message.kind || at < (message.edited ?? 0)) return false;
-    messages.put({ ...message, text, locale, edited: at });
+    const { translation, ...original } = message;
+    messages.put({ ...original, text, locale, edited: at });
     return true;
   }
   function applyDelete(messages, message) {
     if (!message || message.kind) return false;
-    const { text, locale, replyTo, edited, unread, ...rest } = message;
+    const { text, locale, replyTo, edited, unread, translation, ...rest } = message;
     messages.put({ ...rest, deleted: true });
     return true;
   }
 
   return {
     close: () => db.close(),
+
+    saveTranslation: (original, translation) => transact(['messages'], 'readwrite', async messages => {
+      const current = await record(messages, original.chat, 'them', original.id);
+      if (!current || current.deleted || current.kind || current.edited !== original.edited ||
+          current.text !== original.text || current.locale !== original.locale) return false;
+      messages.put({ ...current, translation });
+      return true;
+    }),
 
     // This device's keys for a profile. A different profile gets new ones.
     async identity(profile) {

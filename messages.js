@@ -277,6 +277,14 @@ export class MessageService {
     for (const socket of sockets) this.reply(socket, { type: 'receipts', receipts });
   }
 
+  contactAdded(owner, code) {
+    if (this.blocked(owner, code)) return;
+    for (const [recipient, profile] of [[owner, code], [code, owner]]) {
+      const devices = this.devices(profile);
+      for (const socket of this.active(recipient)) this.reply(socket, { type: 'keys', profile, devices });
+    }
+  }
+
   devices(profile) {
     return this.all('SELECT id, key FROM devices WHERE profile = ? ORDER BY created, rowid', profile);
   }

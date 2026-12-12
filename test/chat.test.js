@@ -182,8 +182,7 @@ test('waits until both people saved each other', options, async () => {
   const blocked = () => ana.run(async other => (await chat.store.contact(other))?.blocked, ben.code);
   await until(async () => await blocked() === 'not-mutual', 'the reason');
   await ben.save(ana.code);
-  await ana.send(ben.code, 'Again');
-  await until(async () => (await texts(ben, ana.code)).join() === 'Hi,Again', 'both, in order');
+  await until(async () => (await texts(ben, ana.code)).join() === 'Hi', 'queued message without another send');
   await until(async () => !await blocked(), 'the reason to clear');
 });
 
@@ -192,7 +191,7 @@ test('two tabs share one connection without repeats', options, async () => {
   const other = await openAna();
   await other.send(ben.code, 'From the second tab');
   await until(async () => (await texts(ben, ana.code)).length === 1, 'the message');
-  assert.equal(await other.run(() => chat.online), false);
+  await other.online();
   await ana.close();
   await other.online();
   await ben.send(ana.code, 'Reply');
@@ -233,7 +232,13 @@ test('conversation screen shows offline delivery, unread counts and read ticks',
   await Promise.all([start(ana), start(ben)]);
   await until(() => ben.run(() => document.querySelector('.conversation details p').textContent
     && !document.querySelector('.conversation [role="status"]').textContent), 'Ben is connected');
-  await write(ana, 'Hello from the conversation');
+  await ana.run(() => {
+    document.querySelector('.conversation textarea').value = 'Hello from the conversation';
+    document.querySelector('.conversation form').requestSubmit();
+    document.querySelector('.conversation header button:last-child').click();
+    document.querySelector('.conversation-open').click();
+  });
+  await until(() => ana.run(() => document.querySelector('.conversation textarea').value === ''), 'saved message cleared after reopening');
   await until(() => seen(ben, 'Hello from the conversation'), 'first message in the screen');
   await ben.close();
 
@@ -255,20 +260,139 @@ test('conversation screen shows offline delivery, unread counts and read ticks',
   await until(() => seen(ana, 'I am back'), 'reply in the screen');
   assert.equal(await ana.run(() => document.querySelector('.conversation article:last-child blockquote').textContent),
     'Sent while Ben was away');
+  const otherTab = await openBen(base);
+  for (const enabled of [true, false]) {
+    await otherTab.run(value => localStorage.setItem('chatlingua.savedChatOnlineTranslation', value), enabled ? '1' : '0');
+    await until(() => back.run(value => document.querySelector('.conversation input[type=checkbox]').checked === value, enabled), 'translation choice matches other tab');
+  }
+  await otherTab.close();
   await back.run(() => {
-    Object.defineProperty(globalThis, 'Translator', {
-      configurable: true, value: {
-        create: async () => ({ translate: async () => 'Traducción de prueba', destroy() {} }),
-      },
-    });
+    window.translationChecks = { requests: 0, creates: 0, calls: 0, active: 0, maxActive: 0, destroys: 0 };
+    const originalFetch = window.fetch;
+    window.fetch = (...args) => {
+      if (args[0] === '/api/translate') {
+        translationChecks.requests++;
+        throw new Error('Unexpected online translation');
+      }
+      return originalFetch(...args);
+    };
+    Object.defineProperty(globalThis, 'Translator', { configurable: true, value: undefined });
     document.getElementById('target').value = 'es-ES';
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await until(() => back.run(() => {
-    const translate = [...document.querySelectorAll('.conversation article button')]
-      .find(button => button.textContent === 'Translate');
-    translate?.click();
-    return !!translate;
-  }), 'translation action');
-  await until(() => seen(back, 'Traducción de prueba'), 'translated text in the screen');
+  await until(() => back.run(() => document.querySelector('.conversation [role="alert"]').textContent.includes('Allow online')), 'online opt-in guidance');
+  assert.equal(await back.run(() => translationChecks.requests), 0);
+
+  await back.run(() => {
+    Object.defineProperty(globalThis, 'Translator', { configurable: true, value: {
+      create: async ({ signal }) => {
+        translationChecks.creates++;
+        await new Promise(resolve => setTimeout(resolve, 10500));
+        signal.throwIfAborted();
+        return {
+          async translate(text) {
+            const check = translationChecks;
+            check.calls++;
+            check.maxActive = Math.max(check.maxActive, ++check.active);
+            await new Promise(resolve => setTimeout(resolve, 50));
+            check.active--;
+            return 'Translated ' + text;
+          },
+          destroy() { translationChecks.destroys++; },
+        };
+      },
+    } });
+    document.querySelector('.conversation header button:last-child').click();
+    document.querySelector('.conversation-open').click();
+  });
+  await sleep(10500);
+  await until(() => seen(back, 'Translated Sent while Ben was away'), 'automatic translation after slow model download');
+  await back.run(() => {
+    document.querySelector('.conversation header button:last-child').click();
+    document.querySelector('.conversation-open').click();
+  });
+  await until(() => seen(back, 'Translated Sent while Ben was away'), 'saved translation');
+  const checks = await back.run(() => translationChecks);
+  assert.deepEqual([checks.requests, checks.creates, checks.calls, checks.maxActive, checks.destroys], [0, 1, 2, 1, 1]);
+});
+
+test('phone chat toggle, incoming call controls and draft restoration', options, async () => {
+  const openPhone = await browser.person();
+  const caller = await openTab(await browser.person());
+  const setup = await openPhone(base);
+  const code = await setup.run(async other => {
+    const post = (path, body) => fetch('/api/contacts/' + path, { method: 'POST', body: JSON.stringify(body) });
+    const { code } = await (await post('profile', {})).json();
+    await post('save', { code: other, label: 'Caller' });
+    return code;
+  }, caller.code);
+  await caller.save(code);
+  await setup.close();
+  const phone = await openPhone(base, { viewport: { width: 375, height: 812 }, init: () => {
+    window.chatSockets = 0;
+    window.WebSocket = class extends WebSocket {
+      constructor(url, ...args) {
+        super(url, ...args);
+        if (String(url).endsWith('/api/messages/socket')) window.chatSockets++;
+      }
+    };
+  } });
+  await until(() => phone.run(() => !!document.querySelector('#contact-list li')), 'saved contact');
+  assert.deepEqual(await phone.run(async () => [
+    !!document.querySelector('.conversation-open'), chatSockets,
+    (await indexedDB.databases()).some(db => db.name === 'chatlingua-chat'),
+  ]), [false, 0, false]);
+  const viewport = () => phone.run(() => document.querySelector('meta[name=viewport]').content);
+  const baseline = await viewport();
+  assert.ok(!baseline.includes('interactive-widget'));
+  await phone.run(() => { for (let i = 0; i < 7; i++) document.querySelector('.brand').click(); });
+  await until(() => phone.run(() => !!document.querySelector('.conversation-open')), 'logo enabled chat');
+  await phone.run(() => {
+    document.querySelector('.conversation-open').click();
+    document.querySelector('.conversation textarea').value = 'Unsent draft';
+  });
+  assert.ok((await viewport()).includes('resizes-content'));
+  for (const action of ['decline', 'accept']) {
+    assert.ok(await caller.run(async code => {
+      const room = await (await fetch('/api/rooms', { method: 'POST' })).json();
+      return (await fetch('/api/contacts/ring', { method: 'POST', body: JSON.stringify({
+        code, room: room.id, hostToken: room.token,
+      }) })).ok;
+    }, code));
+    await until(() => phone.run(() => !document.querySelector('#incoming-call').hidden), 'incoming ring');
+    assert.ok(await phone.run(action => {
+      const b = document.getElementById(action + '-call');
+      b.focus();
+      const focused = document.activeElement === b && b.getBoundingClientRect().width > 0;
+      b.click();
+      return focused;
+    }, action));
+    if (action === 'decline') await until(() => phone.run(() => document.querySelector('#incoming-call').hidden), 'declined');
+  }
+  assert.ok(await phone.run(() => !document.querySelector('.conversation').open));
+  assert.equal(await viewport(), baseline);
+  assert.ok(await phone.run(() => document.querySelector('#incoming-call').nextElementSibling?.id === 'app-update'));
+  await phone.run(() => document.querySelector('.conversation-open').click());
+  assert.equal(await phone.run(() => document.querySelector('.conversation textarea').value), 'Unsent draft');
+});
+
+
+test('incoming edits and deletes clear translations and reject stale translation results', options, async () => {
+  const { ana, ben } = await friends();
+  const id = await ana.send(ben.code, 'Original text');
+  await until(async () => (await texts(ben, ana.code)).length, 'incoming text');
+  const [original] = await ben.history(ana.code);
+  const cache = message => ben.run(message => chat.store.saveTranslation(message,
+    { target: 'es-ES', text: 'Texto', online: false }), message);
+  assert.ok(await cache(original));
+  await ana.act('edit', ben.code, id, { text: 'Edited text', locale: 'en-US' });
+  await until(async () => (await texts(ben, ana.code))[0] === 'Edited text', 'incoming edit');
+  const [edited] = await ben.history(ana.code);
+  assert.equal(edited.translation, undefined);
+  assert.equal(await cache(original), false);
+  assert.ok(await cache(edited));
+  await ana.act('remove', ben.code, id);
+  await until(async () => (await ben.history(ana.code))[0].deleted, 'incoming delete');
+  assert.equal((await ben.history(ana.code))[0].translation, undefined);
+  assert.equal(await cache(edited), false);
 });

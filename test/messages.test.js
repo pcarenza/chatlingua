@@ -381,3 +381,12 @@ test('opening the app renews the contact cookie', async () => {
   assert.equal(refused.status, 401);
   assert.equal(refused.headers.get('Set-Cookie'), null);
 });
+
+test('adding a one-way contact sends neither person any keys', () => {
+  const [ana, ben] = [person(), person()];
+  const a = connect(ana), b = connect(ben);
+  a.take(); b.take();
+  save(ana, ben);
+  service.contactAdded(ana.code, ben.code);
+  assert.deepEqual([a.take(), b.take()], [[], []]);
+});

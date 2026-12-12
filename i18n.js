@@ -1,5 +1,8 @@
 // English source text | Spanish | French | Portuguese
 const translations = `
+For online translation, enable “Allow online translation for saved chats” under Translation.|Para traducir en línea, activa «Permitir la traducción en línea de los chats guardados» en Traducción.|Pour traduire en ligne, activez « Autoriser la traduction en ligne des discussions enregistrées » dans Traduction.|Para traduzir online, ative “Permitir tradução online das conversas salvas” em Tradução.
+Saved chat is on.|Chat guardado activado.|Discussions enregistrées activées.|Conversas salvas ativadas.
+Saved chat is off.|Chat guardado desactivado.|Discussions enregistrées désactivées.|Conversas salvas desativadas.
 Close|Cerrar|Fermer|Fechar
 Safety code|Código de seguridad|Code de sécurité|Código de segurança
 Load earlier messages|Cargar mensajes anteriores|Charger les messages précédents|Carregar mensagens anteriores

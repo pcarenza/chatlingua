@@ -70,7 +70,7 @@ What this doesn't cover:
 
 ## Problems to fix along the way
 
-1. **Contact identity expires.** The sign-in cookie lasts a year from setup and is never renewed, so a contact code would stop working even with daily use. Renew it on each visit.
+1. **Contact identity renewal.** Stage 1 implemented a rolling one-year cookie on authenticated contact-list reads. Verify that a returning browser retains the same contact code across its original expiry date.
 2. **Checking for calls uses a lot of requests.** An open app asks the server for incoming calls every 5 seconds, about 17,000 requests a day. Cloudflare's free plan allows 100,000 a day in total, so about six apps left open would use it up. Ringing should move to the new WebSocket, with a slow check as backup.
 3. **Local testing has no contacts.** `npm start` doesn't include them, so this must be tested with `npm run dev:cloudflare`.
 
@@ -106,13 +106,11 @@ These choices cost little now and avoid a rebuild:
 | Basic encryption | Possible, but messages sent before it would have been readable on the server. Build it now |
 | Outside security review | Yes. Do this before any public launch |
 
-## Decisions
+## Peter's decisions
 
-Recommended choices are used unless changed.
-
-1. **Who can message you:** only people who have each other saved. Recommended.
-2. **How long undelivered messages wait:** 30 days. Recommended.
-3. **Translation in browsers that can't do it themselves.** Mobile Chrome and Safari send the text to Cloudflare to translate, so Cloudflare would see those messages. Recommended: leave this off for saved chats until that person turns it on, with a clear explanation. The Android app translates on the phone and isn't affected.
+1. Only mutual contacts can exchange messages. Each person must save the other.
+2. Keep 30 days of saved conversation history on each device. The server already expires undelivered messages after 30 days. Local history pruning is still outstanding.
+3. Translate in the browser when it supports the language pair. Fall back to the server only where browser translation is unsupported and the person has enabled online translation for saved chats. That setting defaults to off. The Android app uses on-device ML Kit.
 
 ## Cost
 

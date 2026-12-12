@@ -2,7 +2,7 @@ import { androidTranslator } from './android-bridge.js';
 import { safetyCode } from './chat-crypto.js';
 import { maxText, openChatStore } from './chat-store.js';
 import { createChatSync } from './chat-sync.js';
-import { browserTranslator, serverTranslator, translateText } from './translation.js';
+import { serverTranslator, translateText } from './translation.js';
 
 const blockedText = {
   'not-contact': 'This person is no longer a contact.',
@@ -42,7 +42,6 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   const dial = button('Call', header, () => {
     if (!active || !canCall()) return;
     callContact(active.contact);
-    close();
   });
   button('Close', header, () => close());
   const status = make('p', '', dialog);
@@ -68,7 +67,19 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     checkbox.checked = localStorage.getItem(onlineSetting) === '1';
     label.append(' ' + t('Allow online translation for saved chats'));
     make('p', 'Online translation sends the message text to Cloudflare.', options);
-    checkbox.addEventListener('change', () => localStorage.setItem(onlineSetting, checkbox.checked ? '1' : '0'));
+    function updatePreference() {
+      checkbox.checked = localStorage.getItem(onlineSetting) === '1';
+      active?.attempts.clear();
+      active?.rows.forEach(entry => { entry.signature = ''; });
+      refresh();
+    }
+    checkbox.addEventListener('change', () => {
+      localStorage.setItem(onlineSetting, checkbox.checked ? '1' : '0');
+      updatePreference();
+    });
+    window.addEventListener('storage', event => {
+      if (event.key === onlineSetting || event.key === null) updatePreference();
+    });
   } else {
     make('p', 'Saved messages are translated on this device.', options);
   }
@@ -108,7 +119,19 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     counts = latest;
     for (const [code, node] of buttons) labelButton(node, contacts.get(code));
   }
+  const incoming = document.getElementById('incoming-call');
+  const anchor = document.createComment('incoming-call');
+  incoming.before(anchor);
+  const drafts = new Map();
+  const viewport = document.querySelector('meta[name=viewport]');
+  const defaultViewport = viewport.content;
   function close() {
+    if (!active) return;
+    Object.assign(active.draft, { text: input.value, mode: active.mode, message: active.message });
+    viewport.content = defaultViewport;
+    active.download.abort();
+    for (const translator of active.translators.values()) translator.destroy();
+    anchor.after(incoming);
     active = undefined;
     dialog.close();
     log.replaceChildren();
@@ -138,27 +161,39 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     if (mode === 'edit') input.value = message.text;
     input.focus();
   }
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && matchMedia('(pointer: fine)').matches) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const screen = active;
     const text = input.value.trim();
     if (!screen || !text || send.disabled) return;
+    const draft = screen.draft;
+    draft.sending = true;
     send.disabled = true;
     input.readOnly = true;
     showError();
     try {
       await ready;
-      const locale = sourceLocale();
+      const locale = screen.contact.languages?.spoken || sourceLocale();
       if (screen.mode === 'edit') await sync.edit(screen.contact.code, screen.message.id, { text, locale });
       else await sync.send(screen.contact.code, { text, locale, replyTo: screen.message?.id });
-      if (active === screen) {
+      Object.assign(draft, { text: '', mode: undefined, message: undefined });
+      if (active?.draft === draft) {
         input.value = '';
+        active.scrollToEnd = true;
+        refresh();
         setMode();
       }
     } catch {
-      if (active === screen) showError('Could not save the message.');
+      if (active?.draft === draft) showError('Could not save the message.');
     } finally {
-      if (active === screen) {
+      draft.sending = false;
+      if (active?.draft === draft) {
         send.disabled = false;
         input.readOnly = false;
         input.focus();
@@ -166,37 +201,51 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     }
   });
 
-  async function translate(message, body, toggle, original) {
-    let translator;
-    const source = message.locale.split('-')[0];
-    const target = targetLocale().split('-')[0];
-    toggle.disabled = true;
-    showError();
-    try {
-      if (globalThis.ChatLinguaAndroid) translator = await androidTranslator(source, target);
-      else {
-        try { translator = await browserTranslator(source, target); }
-        catch {
-          if (localStorage.getItem(onlineSetting) === '1' && body.isConnected) translator = serverTranslator(source, target);
-        }
+  const targetFor = screen => screen.contact.languages?.target || targetLocale();
+  const onlineAllowed = () => localStorage.getItem(onlineSetting) === '1';
+
+  function queueTranslation(screen, message, target, retry = false) {
+    const revision = JSON.stringify([message.id, message.edited, message.text, message.locale, target]);
+    if (!retry && screen.attempts.has(revision)) return;
+    screen.attempts.add(revision);
+    screen.queue = screen.queue.then(async () => {
+      if (active !== screen || targetFor(screen) !== target) return;
+      const source = message.locale.split('-')[0];
+      const language = target.split('-')[0];
+      const pair = source + ':' + language;
+      let translator = screen.translators.get(pair);
+      if (translator?.online && !onlineAllowed()) {
+        screen.translators.delete(pair);
+        translator = undefined;
       }
-      if (!translator || !body.isConnected) throw new Error();
-      const translated = await translateText(translator, message.text);
-      if (!translated?.trim()) throw new Error();
-      body.textContent = translated;
-      if (translator.online) body.title = t('Translated online');
-      original.hidden = !showOriginal();
-      toggle.textContent = t(original.hidden ? 'Show original' : 'Hide original');
-      toggle.onclick = () => {
-        original.hidden = !original.hidden;
-        toggle.textContent = t(original.hidden ? 'Show original' : 'Hide original');
-      };
-    } catch {
-      if (body.isConnected) showError('Translation is unavailable.');
-    } finally {
-      translator?.destroy();
-      toggle.disabled = false;
-    }
+      if (!translator) {
+        if (globalThis.ChatLinguaAndroid) translator = await androidTranslator(source, language);
+        else {
+          // A first-time language download can outlast the timeout used for live calls.
+          try {
+            translator = await globalThis.Translator.create({
+              sourceLanguage: source, targetLanguage: language, signal: screen.download.signal,
+            });
+          }
+          catch {
+            if (active !== screen) return;
+            if (!onlineAllowed()) throw new Error('online-disabled');
+            translator = serverTranslator(source, language);
+          }
+        }
+        if (active !== screen) { translator?.destroy(); return; }
+        screen.translators.set(pair, translator);
+      }
+      if (targetFor(screen) !== target || (translator.online && !onlineAllowed())) return;
+      const text = await translateText(translator, message.text);
+      if (!text?.trim()) throw new Error();
+      if (active === screen && targetFor(screen) === target &&
+          await store.saveTranslation(message, { text, target, online: !!translator.online })) await refresh();
+    }).catch(reason => {
+      if (active === screen && targetFor(screen) === target) showError(reason.message === 'online-disabled'
+        ? 'For online translation, enable “Allow online translation for saved chats” under Translation.'
+        : 'Translation is unavailable.');
+    });
   }
 
   function renderMessage(message, quoted) {
@@ -233,10 +282,25 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     original.dir = 'auto';
     original.hidden = true;
     original.textContent = message.text;
+    row.tabIndex = 0;
+    row.addEventListener('click', event => { if (!event.target.closest('button')) row.focus(); });
     const actions = make('footer', '', row);
     button('Reply', actions, () => setMode('reply', message));
-    if (!mine && message.locale && message.locale.split('-')[0] !== targetLocale().split('-')[0]) {
-      const toggle = button('Translate', actions, () => translate(message, body, toggle, original));
+    const screen = active;
+    const target = targetFor(screen);
+    if (!mine && message.locale && message.locale.split('-')[0] !== target.split('-')[0]) {
+      if (message.translation?.target === target) {
+        body.textContent = message.translation.text;
+        if (message.translation.online) body.title = t('Translated online');
+        original.hidden = !showOriginal();
+        const toggle = button(original.hidden ? 'Show original' : 'Hide original', actions, () => {
+          original.hidden = !original.hidden;
+          toggle.textContent = t(original.hidden ? 'Show original' : 'Hide original');
+        });
+      } else {
+        button('Translate', actions, () => queueTranslation(screen, message, target, true));
+        queueTranslation(screen, message, target);
+      }
     }
     if (mine) {
       button('Edit', actions, () => setMode('edit', message));
@@ -269,20 +333,25 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       title.textContent = screen.contact.label;
       status.textContent = Object.hasOwn(blockedText, peer?.blocked)
         ? t(blockedText[peer.blocked], { name: screen.contact.label })
-        : online ? '' : t('Offline. Messages will send when you reconnect.');
+        : online !== false ? '' : t('Offline. Messages will send when you reconnect.');
       codeText.textContent = safetyValue || t('Available after exchanging messages.');
       older.hidden = history.length <= screen.limit;
       if (!older.hidden) history.shift();
       const prevHeight = log.scrollHeight;
       const prevTop = log.scrollTop;
       const follow = prevHeight - prevTop - log.clientHeight < 35;
+      const target = targetFor(screen);
+      if (screen.lastTarget !== target) {
+        screen.lastTarget = target;
+        screen.attempts.clear();
+      }
       const byId = new Map(history.map(message => [message.id, message]));
       const next = new Map();
       let cursor = log.firstChild;
       for (const message of history) {
         const id = message.from + ':' + message.id;
         const quote = byId.get(message.replyTo);
-        const signature = JSON.stringify([message, quote, targetLocale()]);
+        const signature = JSON.stringify([message, quote, targetFor(screen), showOriginal()]);
         const old = screen.rows.get(id);
         const row = old?.signature === signature ? old.row : renderMessage(message, quote);
         if (old && old.row === cursor && old.row !== row) old.row.replaceWith(row);
@@ -294,7 +363,8 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       for (const [id, { row }] of screen.rows) if (!next.has(id)) row.remove();
       screen.rows = next;
       if (loadingOlder) log.scrollTop = prevTop + log.scrollHeight - prevHeight;
-      else if (follow) log.scrollTop = log.scrollHeight;
+      else if (follow || screen.scrollToEnd) log.scrollTop = log.scrollHeight;
+      screen.scrollToEnd = false;
       if (!document.hidden && history.some(message => message.unread)) await sync.markRead(code);
     } catch {
       if (active === screen) showError('Could not load the conversation.');
@@ -304,54 +374,72 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     if (!document.hidden) refresh();
   });
 
+  function initialize() {
+    const owner = profile;
+    ready = openChatStore().then(database => {
+      if (profile !== owner) return database.close();
+      store = database;
+      sync = createChatSync({ store, profile, onChange(code) {
+        refreshUnread().catch(() => {});
+        if (active?.contact.code === code) refresh();
+      }, onStatus(connected) {
+        online = connected;
+        refresh();
+      } });
+      sync.start();
+      return refreshUnread();
+    });
+    ready.catch(() => { if (owner === profile) ready = undefined; });
+  }
+
   return {
+    close,
     setContacts(state) {
       contacts = new Map(state.contacts.map(contact => [contact.code, contact]));
       for (const code of buttons.keys()) if (!contacts.has(code)) buttons.delete(code);
       if (active) {
         const updated = contacts.get(active.contact.code);
-        if (updated) active.contact = updated;
+        if (updated) {
+          const previous = targetFor(active);
+          active.contact = updated;
+          if (targetFor(active) !== previous) refresh();
+        }
         else close();
       }
       dial.disabled = !canCall();
       if (active) title.textContent = active.contact.label;
-      if (profile === state.code && ready) return;
+      if (profile === state.code) return;
       close();
       sync?.stop();
       store?.close();
       sync = store = undefined;
       counts = {};
-      online = false;
+      online = undefined;
       unreadVersion++;
+      drafts.clear();
       profile = state.code;
-      const owner = profile;
-      ready = openChatStore().then(database => {
-        if (profile !== owner) return database.close();
-        store = database;
-        sync = createChatSync({ store, profile, onChange(code) {
-          refreshUnread().catch(() => {});
-          if (active?.contact.code === code) refresh();
-        }, onStatus(connected) {
-          online = connected;
-          refresh();
-        } });
-        sync.start();
-        return refreshUnread();
-      });
-      ready.catch(() => {});
+      initialize();
     },
     contactButton(contact) {
       const node = button('Message', null, () => {
         const current = contacts.get(contact.code);
         if (!current) return;
-        active = { contact: current, limit: 50, rows: new Map(), version: 0 };
+        if (!ready) initialize();
+        const draft = drafts.get(current.code) || {};
+        drafts.set(current.code, draft);
+        active = { draft, contact: current, limit: 50, rows: new Map(), version: 0,
+          download: new AbortController(), attempts: new Set(), translators: new Map(), queue: Promise.resolve() };
         title.textContent = current.label;
         status.textContent = '';
         older.hidden = true;
         safety.open = options.open = false;
-        send.disabled = input.readOnly = false;
+        send.disabled = input.readOnly = !!draft.sending;
         showError();
+        dialog.prepend(incoming);
+        viewport.content = defaultViewport + ', interactive-widget=resizes-content';
         dialog.showModal();
+        setMode(draft?.mode, draft?.message);
+        input.value = draft?.text || '';
         input.focus();
         refresh();
       });

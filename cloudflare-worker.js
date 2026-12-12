@@ -53,7 +53,7 @@ export class RoomService extends DurableObject {
       },
     };
     this.contacts = new ContactService(sql, this.rooms, request => handleRooms(request, this.env, this.rooms),
-      this.env, promise => ctx.waitUntil(promise));
+      this.env, promise => ctx.waitUntil(promise), (owner, code) => this.messages.contactAdded(owner, code));
     this.messages = new MessageService(ctx, this.contacts);
     // Answers keep-alive pings without waking this object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));

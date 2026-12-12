@@ -16,6 +16,15 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
   // Every tab can write messages, but only the one holding the lock sends and receives.
   const channel = new BroadcastChannel('chatlingua-chat');
   let link;
+  let leader = false;
+  let connected;
+  let grace;
+  const report = online => {
+    clearTimeout(grace);
+    connected = online;
+    onStatus(online);
+    if (!signal.aborted) channel.postMessage({ profile, online });
+  };
   let wake = () => {};
 
   const changed = chat => {
@@ -26,6 +35,10 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     if (link) link.push(); else if (!signal.aborted) channel.postMessage({ push: true });
   };
   channel.onmessage = ({ data }) => {
+    if (data.profile === profile) {
+      if (data.askStatus && leader && connected !== undefined) channel.postMessage({ profile, online: connected });
+      if (!leader && typeof data.online === 'boolean') onStatus(data.online);
+    }
     if (data.changed) onChange(data.changed);
     if (data.push) link?.push();
   };
@@ -50,7 +63,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
       signal.removeEventListener('abort', end);
       // Don't wait for a dead connection to finish closing.
       socket.close();
-      if (ready) onStatus(false);
+      if (ready) report(false);
       finish({ ready, replaced: code === 4001 });
     };
     const cancel = timer => {
@@ -151,7 +164,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     const handlers = {
       ready() {
         ready = true;
-        onStatus(true);
+        report(true);
         link.push();
       },
       async message({ id, from, device, key, body, at }) {
@@ -226,6 +239,8 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
   }
 
   async function run() {
+    leader = true;
+    grace = setTimeout(() => report(false), 3500);
     let wait = 1000;
     while (!signal.aborted) {
       const { ready, replaced } = await connect().catch(() => ({}));
@@ -251,6 +266,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
 
   return {
     start() {
+      channel.postMessage({ profile, askStatus: true });
       addEventListener('online', onOnline);
       // Asks the browser not to clear saved chats when space runs low.
       navigator.storage?.persist?.().catch(() => {});
@@ -258,6 +274,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     },
     stop() {
       removeEventListener('online', onOnline);
+      clearTimeout(grace);
       stopping.abort();
       wake();
       channel.close();

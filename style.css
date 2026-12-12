@@ -495,3 +495,10 @@ body.in-call .app-update { display: none; }
 .conversation form div { grid-column: 1 / -1; }
 .conversation form div:empty { display: none; }
 .conversation textarea { padding: .5rem; resize: vertical; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+
+.conversation .chat-message:not(:focus-within) footer { display: none; }
+@media (max-width: 600px) {
+  .conversation[open] { position: fixed; inset: 0; margin: 0; width: 100%; max-width: none; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; padding-bottom: max(.75rem, env(safe-area-inset-bottom)); }
+  .conversation-log { min-height: 0; }
+  .conversation form, .conversation header { flex-shrink: 0; }
+}

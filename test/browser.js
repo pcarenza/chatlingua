@@ -47,10 +47,12 @@ export async function launch() {
     async person() {
       const { browserContextId } = await call('Target.createBrowserContext');
       contexts.push(browserContextId);
-      return async url => {
+      return async (url, { viewport, init } = {}) => {
         const { targetId } = await call('Target.createTarget', { url: 'about:blank', browserContextId });
         const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
         await call('Page.enable', {}, sessionId);
+        if (viewport) await call('Emulation.setDeviceMetricsOverride', { ...viewport, mobile: true, deviceScaleFactor: 1 }, sessionId);
+        if (init) await call('Page.addScriptToEvaluateOnNewDocument', { source: '(' + init + ')()' }, sessionId);
         const loaded = new Promise(resolve => loads.set(sessionId, resolve));
         await call('Page.navigate', { url }, sessionId);
         await loaded;

@@ -368,6 +368,20 @@ globalThis.chatlinguaFcmToken = token => {
   else pendingFcmToken = token;
 };
 
+let logoTaps = [];
+document.querySelector('.brand').addEventListener('click', () => {
+  if (call || ui.start.disabled) { logoTaps = []; return; }
+  const now = performance.now();
+  logoTaps = logoTaps.filter(time => now - time <= 4000);
+  logoTaps.push(now);
+  if (logoTaps.length < 7) return;
+  logoTaps = [];
+  const enable = localStorage.getItem('chatlingua.savedChat') !== '1';
+  localStorage.setItem('chatlingua.savedChat', enable ? '1' : '0');
+  toast(t(enable ? 'Saved chat is on.' : 'Saved chat is off.'));
+  setTimeout(() => location.reload(), 900);
+});
+
 const conversations = createConversations({
   t, interfaceLocale, sourceLocale: () => ui.spoken.value,
   targetLocale: () => ui.target.value, showOriginal: () => get('show-originals').checked,
@@ -2051,6 +2065,7 @@ function leave(message, state = 'idle') {
 
 async function start({ contact, incoming } = {}) {
   if (call || ui.start.disabled) return;
+  conversations?.close();
   ui.start.disabled = true;
   get('interface-language').disabled = true;
   if (contactState) renderContacts(contactState);

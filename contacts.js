@@ -22,7 +22,8 @@ const validPushEndpoint = value => {
 };
 
 export class ContactService {
-  constructor(sql, rooms, joinRoom, env = {}, waitUntil = promise => promise) {
+  constructor(sql, rooms, joinRoom, env = {}, waitUntil = promise => promise, onContactAdded = () => {}) {
+    this.onContactAdded = onContactAdded;
     this.sql = sql;
     this.env = env;
     this.waitUntil = waitUntil;
@@ -152,7 +153,8 @@ export class ContactService {
         if (!label || label.length > 60) return error('Enter a name for this contact.', 400);
         if (!this.first('SELECT code FROM profiles WHERE code = ?', code)) return error('Contact code not found.', 404);
         const count = this.first('SELECT count(*) AS total FROM contacts WHERE owner = ?', owner).total;
-        if (count >= 100 && !this.first('SELECT code FROM contacts WHERE owner = ? AND code = ?', owner, code)) {
+        const existing = this.first('SELECT code FROM contacts WHERE owner = ? AND code = ?', owner, code);
+        if (count >= 100 && !existing) {
           return error('Your contact list is full.', 409);
         }
         if (input.keepLabel === true) {
@@ -160,6 +162,7 @@ export class ContactService {
         } else {
           this.sql.exec('INSERT INTO contacts (owner, code, label, added) VALUES (?, ?, ?, ?) ON CONFLICT(owner, code) DO UPDATE SET label = excluded.label', owner, code, label, Date.now());
         }
+        if (!existing) this.onContactAdded(owner, code);
       }
       return json({});
     }
