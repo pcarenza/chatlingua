@@ -117,3 +117,7 @@ These choices cost little now and avoid a rebuild:
 This should stay on Cloudflare's free plan for a few people. Free limits are 100,000 Durable Object requests a day and 5 GB of storage, and text messages are tiny. If a daily limit is reached, requests fail until it resets, which is why problem 2 above matters.
 
 Sources: [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing), [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits)
+
+### Android WebView translation support
+
+ChatLingua embeds Android WebView. Chrome's JavaScript Translator API excludes this embedding, even on phones where standalone Chrome or Chrome Custom Tabs support it. The Android app uses its native bridge to ML Kit, downloads the required language models, and translates on the device. Offline English–Spanish translation after the initial download still needs a physical-phone test. [Chrome Translator API support](https://developer.chrome.com/docs/ai/translator-api) · [ML Kit translation on Android](https://developers.google.com/ml-kit/language/translation/android)
