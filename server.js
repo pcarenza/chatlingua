@@ -12,6 +12,7 @@ const files = new Map([
   ['/video-filters.js', ['video-filters.js', 'text/javascript']],
   ['/ringer.js', ['ringer.js', 'text/javascript']],
   ['/chat-crypto.js', ['chat-crypto.js', 'text/javascript']],
+  ['/chat-database.js', ['chat-database.js', 'text/javascript']],
   ['/chat-store.js', ['chat-store.js', 'text/javascript']],
   ['/chat-sync.js', ['chat-sync.js', 'text/javascript']],
   ['/conversations.js', ['conversations.js', 'text/javascript']],

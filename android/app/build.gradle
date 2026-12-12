@@ -7,8 +7,11 @@ def chatlinguaHost = cloudflareBuild
     ? 'chatlingua.pcarenza.workers.dev'
     : 'chatlingua-video-calls.goldencurl1.chatgpt.site'
 
+// For test/android.test.js: a separate app that uses a local Worker, for example http://localhost:8787.
+def testOrigin = providers.gradleProperty('chatlinguaTestOrigin').orNull
+
 // Firebase is only configured for the Cloudflare package, and only when google-services.json is present.
-if (cloudflareBuild && file('google-services.json').exists()) apply plugin: 'com.google.gms.google-services'
+if (cloudflareBuild && !testOrigin && file('google-services.json').exists()) apply plugin: 'com.google.gms.google-services'
 
 android {
     buildFeatures { buildConfig true }
@@ -19,11 +22,12 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     defaultConfig {
-        applicationId cloudflareBuild ? 'com.chatlingua.app.cloudflare' : 'com.chatlingua.app'
-        buildConfigField 'String', 'CHATLINGUA_ORIGIN', '"' + 'https://' + chatlinguaHost + '"'
+        applicationId testOrigin ? 'com.chatlingua.app.test' : cloudflareBuild ? 'com.chatlingua.app.cloudflare' : 'com.chatlingua.app'
+        buildConfigField 'String', 'CHATLINGUA_ORIGIN', '"' + (testOrigin ?: 'https://' + chatlinguaHost) + '"'
         manifestPlaceholders = [
             chatlinguaHost: chatlinguaHost,
-            chatlinguaLabel: cloudflareBuild ? 'ChatLingua Cloudflare' : 'ChatLingua',
+            chatlinguaCleartext: testOrigin ? 'true' : 'false',
+            chatlinguaLabel: testOrigin ? 'ChatLingua Test' : cloudflareBuild ? 'ChatLingua Cloudflare' : 'ChatLingua',
             chatlinguaIcon: cloudflareBuild ? '@mipmap/ic_chatlingua_cloudflare' : '@android:drawable/sym_def_app_icon',
         ]
         if (providers.gradleProperty('chatlinguaArm64').orElse('false').get().toBoolean()) {
@@ -31,8 +35,8 @@ android {
         }
         minSdk 33
         targetSdk 34
-        versionCode cloudflareBuild ? 7 : 3
-        versionName cloudflareBuild ? '0.1.6' : '0.1.2'
+        versionCode cloudflareBuild ? 8 : 3
+        versionName cloudflareBuild ? '0.1.7' : '0.1.2'
     }
 }
 dependencies {

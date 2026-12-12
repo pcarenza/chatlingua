@@ -104,9 +104,10 @@ public final class MainActivity extends Activity {
     }
 
     private boolean trusted(Uri url) {
-        return url != null && "https".equals(url.getScheme())
-            && Uri.parse(ORIGIN).getHost().equals(url.getHost())
-            && url.getUserInfo() == null && (url.getPort() == -1 || url.getPort() == 443);
+        if (url == null) return false;
+        Uri origin = Uri.parse(ORIGIN);
+        return origin.getScheme().equals(url.getScheme()) && origin.getHost().equals(url.getHost())
+            && url.getUserInfo() == null && (url.getPort() == origin.getPort() || (origin.getPort() == -1 && url.getPort() == 443));
     }
 
     @Override public void onCreate(Bundle state) {
@@ -613,6 +614,9 @@ public final class MainActivity extends Activity {
                 try { setPictureInPictureParams(pipParams(true)); } catch (RuntimeException ignored) {}
             });
         }
+        // Saved chats. These run off the main thread and return once the change is on disk.
+        @JavascriptInterface public String chatRead(String query) { return ChatDatabase.get(MainActivity.this).read(query); }
+        @JavascriptInterface public String chatCommit(String changes) { return ChatDatabase.get(MainActivity.this).commit(changes); }
         @JavascriptInterface public String appVersion() {
             try {
                 android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);

@@ -24,9 +24,40 @@ async function until(check, what, attempts = 100) {
   assert.fail('Timed out: ' + what);
 }
 
+// Stands in for the Android app's database (ChatDatabase.java), kept in localStorage. Two tabs can
+// overwrite each other's changes in it, which the real one prevents. test/android.test.js tests the real one.
+function standIn() {
+  const load = () => JSON.parse(localStorage.getItem('standIn')) ?? { revision: 0, records: [] };
+  const order = (a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  window.ChatLinguaAndroid = {
+    chatRead(json) {
+      const { store, key, tag, chat, before, limit } = JSON.parse(json);
+      const { revision, records } = load();
+      let found = records.filter(record => record.store === store && (key === undefined || record.key === key) &&
+        (tag === undefined || record.tag === tag) && (chat === undefined || record.chat === chat) &&
+        (!before || order(record, before) < 0)).sort(order);
+      if (limit !== undefined) found = found.reverse().slice(0, limit);
+      return JSON.stringify({ revision, rows: found.map(({ value }) => JSON.parse(value)) });
+    },
+    chatCommit(json) {
+      const { revision, changes } = JSON.parse(json);
+      const data = load();
+      if (revision !== null && revision !== data.revision) return 'false';
+      for (const change of changes) {
+        data.records = data.records.filter(({ store, key }) => store !== change.store || key !== change.key);
+        if (change.value !== null) data.records.push(change);
+      }
+      data.revision++;
+      localStorage.setItem('standIn', JSON.stringify(data));
+      return 'true';
+    },
+  };
+}
+
 // Opens the app's page and starts chat in it, as the app will.
-async function openTab(open) {
+async function openTab(open, android) {
   const page = await open(base);
+  if (android) await page.run(standIn);
   const code = await page.run(async () => {
     const { openChatStore } = await import('/chat-store.js');
     const { createChatSync } = await import('/chat-sync.js');
@@ -47,14 +78,15 @@ async function openTab(open) {
   });
 }
 
-async function friends() {
+async function friends(android) {
   const people = [await browser.person(), await browser.person()];
-  const [ana, ben] = [await openTab(people[0]), await openTab(people[1])];
+  const [ana, ben] = [await openTab(people[0], android), await openTab(people[1], android)];
   await ana.save(ben.code);
   await ben.save(ana.code);
   await ana.online();
   await ben.online();
-  return { ana, ben, openAna: () => openTab(people[0]), openBen: () => openTab(people[1]) };
+  return { ana, ben, openAna: () => openTab(people[0], android), openBen: () => openTab(people[1], android),
+    updateBen: () => openTab(people[1], true) };
 }
 const texts = async (page, other) => (await page.history(other)).map(({ text }) => text);
 const stateOf = async (page, other, id) => (await page.history(other)).find(message => message.id === id)?.state;
@@ -68,123 +100,147 @@ async function serverHolds(text) {
   return contents.some(data => data.includes(text));
 }
 
-test('chats while one person is away, and keeps the history', options, async () => {
-  const { ana, ben, openAna, openBen } = await friends();
-  await ben.close();
-  const secret = 'Readable-' + randomUUID();
-  const first = await ana.send(ben.code, secret);
-  const second = await ana.send(ben.code, 'Second', { replyTo: first });
-  await until(async () => await stateOf(ana, ben.code, second) === 'sent', 'one tick');
-  assert.ok(await serverHolds(first), 'the message is waiting on the server');
-  assert.ok(!await serverHolds(secret), 'but its text is not');
-  await ana.close();
+for (const android of [false, true]) {
+  const where = android ? ' (Android database)' : '';
 
-  const benAgain = await openBen();
-  await until(async () => (await texts(benAgain, ana.code)).length === 2, 'both messages');
-  const [one, two] = await benAgain.history(ana.code);
-  assert.deepEqual([one.text, two.text, two.replyTo, one.locale], [secret, 'Second', first, 'en-US']);
-  assert.deepEqual(await benAgain.run(() => chat.store.unread()), { [ana.code]: 2 });
-  await benAgain.act('markRead', ana.code);
-  assert.deepEqual(await benAgain.run(() => chat.store.unread()), {});
+  test('chats while one person is away, and keeps the history' + where, options, async () => {
+    const { ana, ben, openAna, openBen } = await friends(android);
+    await ben.close();
+    const secret = 'Readable-' + randomUUID();
+    const first = await ana.send(ben.code, secret);
+    const second = await ana.send(ben.code, 'Second', { replyTo: first });
+    await until(async () => await stateOf(ana, ben.code, second) === 'sent', 'one tick');
+    assert.ok(await serverHolds(first), 'the message is waiting on the server');
+    assert.ok(!await serverHolds(secret), 'but its text is not');
+    await ana.close();
 
-  const anaAgain = await openAna();
-  assert.deepEqual(await texts(anaAgain, ben.code), [secret, 'Second'], 'history survives closing the app');
-  await until(async () => await stateOf(anaAgain, ben.code, second) === 'read', 'coloured ticks');
-  await until(() => benAgain.run(async () => !(await chat.store.readPending()).length), 'the server knows they were read');
-  assert.deepEqual(await anaAgain.run(() => chat.store.queued()), []);
-});
+    const benAgain = await openBen();
+    await until(async () => (await texts(benAgain, ana.code)).length === 2, 'both messages');
+    const [one, two] = await benAgain.history(ana.code);
+    assert.deepEqual([one.text, two.text, two.replyTo, one.locale], [secret, 'Second', first, 'en-US']);
+    assert.deepEqual(await benAgain.run(() => chat.store.unread()), { [ana.code]: 2 });
+    await benAgain.act('markRead', ana.code);
+    assert.deepEqual(await benAgain.run(() => chat.store.unread()), {});
 
-test('edits and deletes arrive', options, async () => {
-  const { ana, ben } = await friends();
-  const [kept, gone] = [await ana.send(ben.code, 'Helo'), await ana.send(ben.code, 'Oops')];
-  await until(async () => (await texts(ben, ana.code)).length === 2, 'both messages');
-  await ana.act('edit', ben.code, kept, { text: 'Hello', locale: 'en-US' });
-  await ana.act('remove', ben.code, gone);
-  for (const [page, other] of [[ana, ben], [ben, ana]]) {
-    const [first, second] = await until(async () => {
-      const list = await page.history(other.code);
-      return list[1].deleted && list;
-    }, 'the delete');
-    assert.equal(first.text, 'Hello');
-    assert.ok(first.edited);
-    assert.equal(second.text, undefined);
-  }
-  await assert.rejects(ana.act('edit', ben.code, gone, { text: 'Back', locale: 'en-US' }));
-  await assert.rejects(ana.send(ben.code, 'x'.repeat(4001)));
-});
-
-test('a message deleted before it was sent never leaves', options, async () => {
-  const { ana, ben } = await friends();
-  await ana.run(() => chat.sync.stop());
-  const queue = () => ana.run(() => chat.store.queued());
-  const id = await ana.run(async other => (await chat.store.addText(other, { text: 'Wrong', locale: 'en-US' })).id, ben.code);
-  await ana.run((other, id) => chat.store.editText(other, id, { text: 'Still wrong', locale: 'en-US' }), ben.code, id);
-  assert.equal((await queue()).length, 2);
-  await ana.run((other, id) => chat.store.deleteText(other, id), ben.code, id);
-  assert.deepEqual(await queue(), []);
-});
-
-test('an altered message is rejected and does not block the next one', options, async () => {
-  const { ana, ben } = await friends();
-  await ana.run(() => {
-    const { send } = WebSocket.prototype;
-    WebSocket.prototype.send = function (data) {
-      const frame = data !== 'ping' && JSON.parse(data);
-      if (frame?.type === 'send') {
-        WebSocket.prototype.send = send;
-        const at = frame.body.length - 8;
-        frame.body = frame.body.slice(0, at) + (frame.body[at] === 'A' ? 'B' : 'A') + frame.body.slice(at + 1);
-        data = JSON.stringify(frame);
-      }
-      return send.call(this, data);
-    };
+    const anaAgain = await openAna();
+    assert.deepEqual(await texts(anaAgain, ben.code), [secret, 'Second'], 'history survives closing the app');
+    await until(async () => await stateOf(anaAgain, ben.code, second) === 'read', 'coloured ticks');
+    await until(() => benAgain.run(async () => !(await chat.store.readPending()).length), 'the server knows they were read');
+    assert.deepEqual(await anaAgain.run(() => chat.store.queued()), []);
   });
-  await ana.send(ben.code, 'Pay Ana 10');
-  await ana.send(ben.code, 'Next');
-  const [altered, next] = await until(async () => {
-    const list = await ben.history(ana.code);
-    return list.length === 2 && list;
-  }, 'both messages');
-  assert.deepEqual([altered.kind, altered.text, next.text], ['unreadable', undefined, 'Next']);
-});
 
-test('a person who lost their key gets waiting messages again', options, async () => {
-  const { ana, ben, openBen } = await friends();
-  await ana.send(ben.code, 'Before');
-  await until(async () => (await texts(ben, ana.code)).length === 1, 'the first message');
-  // Clears saved data as a browser might, without losing the sign-in cookie.
-  await ben.run(async () => {
-    chat.sync.stop();
-    chat.store.close();
-    await new Promise((resolve, reject) => {
-      const request = indexedDB.deleteDatabase('chatlingua-chat');
-      request.onsuccess = resolve;
-      request.onerror = request.onblocked = reject;
+  test('edits and deletes arrive' + where, options, async () => {
+    const { ana, ben } = await friends(android);
+    const [kept, gone] = [await ana.send(ben.code, 'Helo'), await ana.send(ben.code, 'Oops')];
+    await until(async () => (await texts(ben, ana.code)).length === 2, 'both messages');
+    await ana.act('edit', ben.code, kept, { text: 'Hello', locale: 'en-US' });
+    await ana.act('remove', ben.code, gone);
+    for (const [page, other] of [[ana, ben], [ben, ana]]) {
+      const [first, second] = await until(async () => {
+        const list = await page.history(other.code);
+        return list[1].deleted && list;
+      }, 'the delete');
+      assert.equal(first.text, 'Hello');
+      assert.ok(first.edited);
+      assert.equal(second.text, undefined);
+    }
+    await assert.rejects(ana.act('edit', ben.code, gone, { text: 'Back', locale: 'en-US' }));
+    await assert.rejects(ana.send(ben.code, 'x'.repeat(4001)));
+  });
+
+  test('a message deleted before it was sent never leaves' + where, options, async () => {
+    const { ana, ben } = await friends(android);
+    await ana.run(() => chat.sync.stop());
+    const queue = () => ana.run(() => chat.store.queued());
+    const id = await ana.run(async other => (await chat.store.addText(other, { text: 'Wrong', locale: 'en-US' })).id, ben.code);
+    await ana.run((other, id) => chat.store.editText(other, id, { text: 'Still wrong', locale: 'en-US' }), ben.code, id);
+    assert.equal((await queue()).length, 2);
+    await ana.run((other, id) => chat.store.deleteText(other, id), ben.code, id);
+    assert.deepEqual(await queue(), []);
+  });
+
+  test('an altered message is rejected and does not block the next one' + where, options, async () => {
+    const { ana, ben } = await friends(android);
+    await ana.run(() => {
+      const { send } = WebSocket.prototype;
+      WebSocket.prototype.send = function (data) {
+        const frame = data !== 'ping' && JSON.parse(data);
+        if (frame?.type === 'send') {
+          WebSocket.prototype.send = send;
+          const at = frame.body.length - 8;
+          frame.body = frame.body.slice(0, at) + (frame.body[at] === 'A' ? 'B' : 'A') + frame.body.slice(at + 1);
+          data = JSON.stringify(frame);
+        }
+        return send.call(this, data);
+      };
     });
+    await ana.send(ben.code, 'Pay Ana 10');
+    await ana.send(ben.code, 'Next');
+    const [altered, next] = await until(async () => {
+      const list = await ben.history(ana.code);
+      return list.length === 2 && list;
+    }, 'both messages');
+    assert.deepEqual([altered.kind, altered.text, next.text], ['unreadable', undefined, 'Next']);
   });
-  await ben.close();
-  const id = await ana.send(ben.code, 'While away');
-  await until(async () => await stateOf(ana, ben.code, id) === 'sent', 'one tick');
 
-  const benAgain = await openBen();
-  assert.equal(benAgain.code, ben.code);
-  await until(async () => (await texts(benAgain, ana.code)).join() === 'While away', 'the message encrypted again');
-  await until(async () => await stateOf(ana, ben.code, id) === 'delivered', 'two ticks');
-  assert.equal((await ana.history(ben.code)).filter(({ kind }) => kind === 'key-changed').length, 1, 'Ana sees that the key changed');
-});
+  test('a person who lost their key gets waiting messages again' + where, options, async () => {
+    const { ana, ben, openBen } = await friends(android);
+    await ana.send(ben.code, 'Before');
+    await until(async () => (await texts(ben, ana.code)).length === 1, 'the first message');
+    // Clears saved data as a browser might, without losing the sign-in cookie.
+    await ben.run(async () => {
+      chat.sync.stop();
+      chat.store.close();
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.deleteDatabase('chatlingua-chat');
+        request.onsuccess = resolve;
+        request.onerror = request.onblocked = reject;
+      });
+    });
+    await ben.close();
+    const id = await ana.send(ben.code, 'While away');
+    await until(async () => await stateOf(ana, ben.code, id) === 'sent', 'one tick');
 
-test('waits until both people saved each other', options, async () => {
-  const [ana, ben] = [await openTab(await browser.person()), await openTab(await browser.person())];
-  await ana.save(ben.code);
-  await ana.online();
-  await ben.online();
-  await ana.send(ben.code, 'Hi');
-  const blocked = () => ana.run(async other => (await chat.store.contact(other))?.blocked, ben.code);
-  await until(async () => await blocked() === 'not-mutual', 'the reason');
-  await ben.save(ana.code);
-  await until(async () => (await texts(ben, ana.code)).join() === 'Hi', 'queued message without another send');
-  await until(async () => !await blocked(), 'the reason to clear');
-});
+    const benAgain = await openBen();
+    assert.equal(benAgain.code, ben.code);
+    await until(async () => (await texts(benAgain, ana.code)).join() === (android ? 'Before,While away' : 'While away'), 'the message encrypted again');
+    await until(async () => await stateOf(ana, ben.code, id) === 'delivered', 'two ticks');
+    assert.equal((await ana.history(ben.code)).filter(({ kind }) => kind === 'key-changed').length, 1, 'Ana sees that the key changed');
+  });
+
+  test('waits until both people saved each other' + where, options, async () => {
+    const [ana, ben] = [await openTab(await browser.person(), android), await openTab(await browser.person(), android)];
+    await ana.save(ben.code);
+    await ana.online();
+    await ben.online();
+    await ana.send(ben.code, 'Hi');
+    const blocked = () => ana.run(async other => (await chat.store.contact(other))?.blocked, ben.code);
+    await until(async () => await blocked() === 'not-mutual', 'the reason');
+    await ben.save(ana.code);
+    await until(async () => (await texts(ben, ana.code)).join() === 'Hi', 'queued message without another send');
+    await until(async () => !await blocked(), 'the reason to clear');
+  });
+
+  test('incoming edits and deletes clear translations and reject stale translation results' + where, options, async () => {
+    const { ana, ben } = await friends(android);
+    const id = await ana.send(ben.code, 'Original text');
+    await until(async () => (await texts(ben, ana.code)).length, 'incoming text');
+    const [original] = await ben.history(ana.code);
+    const cache = message => ben.run(message => chat.store.saveTranslation(message,
+      { target: 'es-ES', text: 'Texto', online: false }), message);
+    assert.ok(await cache(original));
+    await ana.act('edit', ben.code, id, { text: 'Edited text', locale: 'en-US' });
+    await until(async () => (await texts(ben, ana.code))[0] === 'Edited text', 'incoming edit');
+    const [edited] = await ben.history(ana.code);
+    assert.equal(edited.translation, undefined);
+    assert.equal(await cache(original), false);
+    assert.ok(await cache(edited));
+    await ana.act('remove', ben.code, id);
+    await until(async () => (await ben.history(ana.code))[0].deleted, 'incoming delete');
+    assert.equal((await ben.history(ana.code))[0].translation, undefined);
+    assert.equal(await cache(edited), false);
+  });
+}
 
 test('two tabs share one connection without repeats', options, async () => {
   const { ana, ben, openAna } = await friends();
@@ -197,6 +253,86 @@ test('two tabs share one connection without repeats', options, async () => {
   await ben.send(ana.code, 'Reply');
   await until(async () => (await texts(other, ben.code)).join() === 'From the second tab,Reply', 'the second tab to take over');
   assert.equal((await texts(ben, ana.code)).length, 2);
+});
+
+test('chats move from the browser database to the Android one', options, async () => {
+  const { ana, ben, updateBen } = await friends();
+  const id = await ana.send(ben.code, 'Before the update');
+  await until(async () => (await texts(ben, ana.code)).length === 1, 'the message');
+  await ben.send(ana.code, 'Reply');
+  await until(async () => (await texts(ana, ben.code)).length === 2, 'the reply');
+  await ben.run(() => chat.sync.stop());
+  await ben.run(other => chat.store.addText(other, { text: 'Queued', locale: 'en-US' }), ana.code);
+  const [before, contact, queue] = [await ben.history(ana.code), await ben.run(other => chat.store.contact(other), ana.code),
+    await ben.run(() => chat.store.queued())];
+  assert.equal(queue.length, 1);
+  await ben.close();
+
+  const inBrowser = page => page.run(async () => {
+    const { openBrowserDatabase } = await import('/chat-database.js');
+    const database = await openBrowserDatabase();
+    const counts = await database.transact(['contacts', 'messages', 'outbox'], 'readonly',
+      async (...tables) => Promise.all(tables.map(async table => (await table.all()).length)));
+    const key = await database.transact(['meta'], 'readonly', async meta => !!await meta.get('identity'));
+    database.close();
+    return { counts, key };
+  });
+  const updated = await updateBen();
+  assert.deepEqual((await updated.history(ana.code)).map(({ id }) => id), before.map(({ id }) => id));
+  assert.deepEqual((await updated.run(other => chat.store.contact(other), ana.code)).keys, contact.keys);
+  assert.deepEqual(await updated.run(() => chat.store.unread()), { [ana.code]: 1 });
+  await until(async () => (await texts(ana, ben.code)).length === 3, 'the queued message');
+  assert.deepEqual((await inBrowser(updated)).counts, [1, 3, 1], 'the old copy stays at first');
+  await updated.close();
+
+  const again = await updateBen();
+  assert.deepEqual(await inBrowser(again), { counts: [0, 0, 0], key: true });
+  assert.deepEqual(await texts(again, ana.code), ['Before the update', 'Reply', 'Queued']);
+  await ana.send(ben.code, 'After');
+  await until(async () => (await texts(again, ana.code)).includes('After'), 'a message after the move');
+  const all = await ana.history(ben.code);
+  assert.equal(all.filter(({ kind }) => kind).length, 0, 'the key did not change');
+  assert.equal(all[0].id, id);
+});
+
+test('the Android database saves everything or nothing, also with another window open', options, async () => {
+  const page = await openTab(await browser.person(), true);
+  await page.run(() => chat.sync.stop());
+  const results = await page.run(async () => {
+    const { openAndroidDatabase, openBrowserDatabase } = await import('/chat-database.js');
+    const browser = await openBrowserDatabase();
+    const [one, two] = [await openAndroidDatabase(ChatLinguaAndroid, browser), await openAndroidDatabase(ChatLinguaAndroid, browser)];
+    const queue = () => one.transact(['outbox'], 'readonly', outbox => outbox.all());
+    const item = id => ({ id, chat: 'c', payload: {}, state: 'queued' });
+
+    const failed = await one.transact(['outbox'], 'readwrite', async outbox => {
+      outbox.add(item('a'));
+      outbox.add(item('a'));
+    }).catch(error => error.message);
+    const afterFailure = (await queue()).length;
+
+    // Both windows add to the same contact at once. Neither change may be lost.
+    const bump = database => database.transact(['contacts'], 'readwrite', async contacts => {
+      const contact = await contacts.get('c') ?? { code: 'c', count: 0 };
+      await null;
+      contacts.put({ ...contact, count: contact.count + 1 });
+    });
+    await Promise.all(Array.from({ length: 10 }, (_, i) => bump(i % 2 ? one : two)));
+    const { count } = await one.transact(['contacts'], 'readonly', contacts => contacts.get('c'));
+
+    await one.transact(['outbox'], 'readwrite', outbox => { for (let i = 0; i < 12; i++) outbox.add(item('i' + i)); });
+    const order = (await queue()).map(({ id }) => id);
+    const highest = (await queue()).at(-1).seq;
+    const seen = await one.transact(['outbox'], 'readwrite', async outbox => {
+      outbox.delete(highest);
+      return [(await outbox.by('id', 'i11')).length, (await outbox.all()).length];
+    });
+    await two.transact(['outbox'], 'readwrite', outbox => outbox.add(item('new')));
+    return { failed, afterFailure, count, order, seen, reused: (await queue()).at(-1).seq === highest };
+  });
+  assert.deepEqual(results, {
+    failed: 'Already queued', afterFailure: 0, count: 10, order: Array.from({ length: 12 }, (_, i) => 'i' + i), seen: [0, 11], reused: false,
+  });
 });
 
 test('conversation screen shows offline delivery, unread counts and read ticks', options, async () => {
@@ -442,26 +578,6 @@ test('unsent conversation draft persists across tab reload and clears after send
   await third.close();
 });
 
-
-test('incoming edits and deletes clear translations and reject stale translation results', options, async () => {
-  const { ana, ben } = await friends();
-  const id = await ana.send(ben.code, 'Original text');
-  await until(async () => (await texts(ben, ana.code)).length, 'incoming text');
-  const [original] = await ben.history(ana.code);
-  const cache = message => ben.run(message => chat.store.saveTranslation(message,
-    { target: 'es-ES', text: 'Texto', online: false }), message);
-  assert.ok(await cache(original));
-  await ana.act('edit', ben.code, id, { text: 'Edited text', locale: 'en-US' });
-  await until(async () => (await texts(ben, ana.code))[0] === 'Edited text', 'incoming edit');
-  const [edited] = await ben.history(ana.code);
-  assert.equal(edited.translation, undefined);
-  assert.equal(await cache(original), false);
-  assert.ok(await cache(edited));
-  await ana.act('remove', ben.code, id);
-  await until(async () => (await ben.history(ana.code))[0].deleted, 'incoming delete');
-  assert.equal((await ben.history(ana.code))[0].translation, undefined);
-  assert.equal(await cache(edited), false);
-});
 
 test('Android single-translator cache switches source languages without breaking subsequent translations', options, async () => {
   const ana = await openTab(await browser.person());
