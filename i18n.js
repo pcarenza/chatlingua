@@ -1,5 +1,6 @@
 // English source text | Spanish | French | Portuguese
 const translations = `
+Tap the message and choose Translate to retry the language download.|Toca el mensaje y elige Traducir para reintentar la descarga del idioma.|Touchez le message et choisissez Traduire pour réessayer le téléchargement de la langue.|Toque na mensagem e escolha Traduzir para tentar baixar o idioma novamente.
 For online translation, enable “Allow online translation for saved chats” under Translation.|Para traducir en línea, activa «Permitir la traducción en línea de los chats guardados» en Traducción.|Pour traduire en ligne, activez « Autoriser la traduction en ligne des discussions enregistrées » dans Traduction.|Para traduzir online, ative “Permitir tradução online das conversas salvas” em Tradução.
 Saved chat is on.|Chat guardado activado.|Discussions enregistrées activées.|Conversas salvas ativadas.
 Saved chat is off.|Chat guardado desactivado.|Discussions enregistrées désactivées.|Conversas salvas desativadas.

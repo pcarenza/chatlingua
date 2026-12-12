@@ -285,8 +285,9 @@ test('conversation screen shows offline delivery, unread counts and read ticks',
 
   await back.run(() => {
     Object.defineProperty(globalThis, 'Translator', { configurable: true, value: {
+      availability: async () => 'downloadable',
       create: async ({ signal }) => {
-        translationChecks.creates++;
+        if (++translationChecks.creates === 1) throw new DOMException('Interrupted download', 'NetworkError');
         await new Promise(resolve => setTimeout(resolve, 10500));
         signal.throwIfAborted();
         return {
@@ -313,7 +314,7 @@ test('conversation screen shows offline delivery, unread counts and read ticks',
   });
   await until(() => seen(back, 'Translated Sent while Ben was away'), 'saved translation');
   const checks = await back.run(() => translationChecks);
-  assert.deepEqual([checks.requests, checks.creates, checks.calls, checks.maxActive, checks.destroys], [0, 1, 2, 1, 1]);
+  assert.deepEqual([checks.requests, checks.creates, checks.calls, checks.maxActive, checks.destroys], [0, 2, 2, 1, 1]);
 });
 
 test('phone chat toggle, incoming call controls and draft restoration', options, async () => {

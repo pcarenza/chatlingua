@@ -204,6 +204,26 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   const targetFor = screen => screen.contact.languages?.target || targetLocale();
   const onlineAllowed = () => localStorage.getItem(onlineSetting) === '1';
 
+  async function savedBrowserTranslator(source, target, signal) {
+    const api = globalThis.Translator;
+    const pair = { sourceLanguage: source, targetLanguage: target };
+    const unsupported = !api || await api.availability?.(pair) === 'unavailable';
+    if (unsupported) {
+      if (!onlineAllowed()) throw new Error('online-disabled');
+      return serverTranslator(source, target);
+    }
+    try {
+      return await api.create({ ...pair, signal });
+    } catch (error) {
+      if (signal.aborted || error.name === 'NotAllowedError') throw error;
+      // A cold download can fail while Chrome still offers this pair. Retry once locally.
+      if (await api.availability?.(pair) !== 'downloadable') throw error;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      signal.throwIfAborted();
+      return api.create({ ...pair, signal });
+    }
+  }
+
   function queueTranslation(screen, message, target, retry = false) {
     const revision = JSON.stringify([message.id, message.edited, message.text, message.locale, target]);
     if (!retry && screen.attempts.has(revision)) return;
@@ -220,19 +240,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       }
       if (!translator) {
         if (globalThis.ChatLinguaAndroid) translator = await androidTranslator(source, language);
-        else {
-          // A first-time language download can outlast the timeout used for live calls.
-          try {
-            translator = await globalThis.Translator.create({
-              sourceLanguage: source, targetLanguage: language, signal: screen.download.signal,
-            });
-          }
-          catch {
-            if (active !== screen) return;
-            if (!onlineAllowed()) throw new Error('online-disabled');
-            translator = serverTranslator(source, language);
-          }
-        }
+        else translator = await savedBrowserTranslator(source, language, screen.download.signal);
         if (active !== screen) { translator?.destroy(); return; }
         screen.translators.set(pair, translator);
       }
@@ -240,11 +248,13 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       const text = await translateText(translator, message.text);
       if (!text?.trim()) throw new Error();
       if (active === screen && targetFor(screen) === target &&
-          await store.saveTranslation(message, { text, target, online: !!translator.online })) await refresh();
+          await store.saveTranslation(message, { text, target, online: !!translator.online })) {
+        await refresh();
+      }
     }).catch(reason => {
       if (active === screen && targetFor(screen) === target) showError(reason.message === 'online-disabled'
         ? 'For online translation, enable “Allow online translation for saved chats” under Translation.'
-        : 'Translation is unavailable.');
+        : 'Tap the message and choose Translate to retry the language download.');
     });
   }
 
