@@ -43,6 +43,12 @@ Your partner asked for diagnostics. Sent code: {code}|La otra persona pidió el 
 Partner’s diagnostics code: {code}|Código de diagnóstico de la otra persona: {code}|Code de diagnostic de votre interlocuteur : {code}|Código de diagnóstico da outra pessoa: {code}
 Your partner could not send diagnostics.|La otra persona no pudo enviar el diagnóstico.|Votre interlocuteur n’a pas pu envoyer le diagnostic.|A outra pessoa não conseguiu enviar o diagnóstico.
 No answer. Your partner may need the latest version of ChatLingua.|Sin respuesta. Puede que la otra persona necesite la última versión de ChatLingua.|Pas de réponse. Votre interlocuteur a peut-être besoin de la dernière version de ChatLingua.|Sem resposta. A outra pessoa pode precisar da versão mais recente do ChatLingua.
+App update|Actualización de la app|Mise à jour de l’application|Atualização do app
+Download|Descargar|Télécharger|Baixar
+Later|Más tarde|Plus tard|Mais tarde
+ChatLingua {version} is available for Android.|ChatLingua {version} ya está disponible para Android.|ChatLingua {version} est disponible pour Android.|O ChatLingua {version} está disponível para Android.
+Link copied. Paste it into Chrome to download: {url}|Enlace copiado. Pégalo en Chrome para descargar: {url}|Lien copié. Collez-le dans Chrome pour télécharger : {url}|Link copiado. Cole no Chrome para baixar: {url}
+Open this address in Chrome to download: {url}|Abre esta dirección en Chrome para descargar: {url}|Ouvrez cette adresse dans Chrome pour télécharger : {url}|Abra este endereço no Chrome para baixar: {url}
 Sticker could not be sent.|No se pudo enviar el sticker.|Impossible d’envoyer le sticker.|Não foi possível enviar a figurinha.
 Save sticker|Guardar sticker|Enregistrer le sticker|Salvar figurinha
 Sticker saved|Sticker guardado|Sticker enregistré|Figurinha salva

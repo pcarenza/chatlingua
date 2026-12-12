@@ -7,7 +7,8 @@
     "start": "node server.js",
     "build:worker": "node build-site.js",
     "dev:cloudflare": "npx --yes wrangler@4.167.0 dev",
-    "deploy:cloudflare": "npx --yes wrangler@4.167.0 deploy"
+    "deploy:cloudflare": "npx --yes wrangler@4.167.0 deploy",
+    "deploy:apk": "node publish-apk.js"
   },
   "devDependencies": {
     "jsqr": "^1.4.0",

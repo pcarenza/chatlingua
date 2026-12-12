@@ -463,3 +463,5 @@ video.chat-media { max-height: 40dvh; border-radius: 8px; background: #000; }
 body.android-pip { background: #000; }
 body.android-pip *, body.android-pip *::before, body.android-pip *::after { visibility: hidden !important; }
 body.android-pip #remote { visibility: visible !important; position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 2147483647; background: #000; }
+
+body.in-call .app-update { display: none; }

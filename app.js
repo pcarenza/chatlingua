@@ -3336,6 +3336,38 @@ function showVersions() {
   get('version-partner').textContent = call?.remoteVersion ? t('Partner: {version}', { version: call.remoteVersion }) : '';
 }
 showVersions();
+
+// Android app: offer a newer published version.
+let latestApp;
+async function checkAppUpdate() {
+  if (!android) return;
+  try {
+    const result = await fetch('https://chatlingua-download.pcarenza.workers.dev/version.json', { cache: 'no-store' });
+    const { code, name } = await result.json();
+    // Versions before 0.1.5 don't report their version code.
+    const installed = Number(/\((\d+)\)/.exec(appVersion)?.[1]) || (typeof android.canPickFiles === 'function' ? 5 : 4);
+    if (!Number.isInteger(code) || code <= installed) return;
+    latestApp = { code, name: String(name).slice(0, 20) };
+    const [laterCode, laterUntil] = (localStorage.getItem('chatlingua-update-later') || '').split(':').map(Number);
+    if (laterCode === code && laterUntil > Date.now()) return;
+    get('app-update-label').textContent = t('ChatLingua {version} is available for Android.', { version: latestApp.name });
+    get('app-update').hidden = false;
+  } catch {}
+}
+get('app-update-get').addEventListener('click', async () => {
+  if (typeof android.openDownload === 'function') return android.openDownload();
+  // Older apps can't open outside links, so the address is copied instead.
+  const url = location.origin + '/app';
+  let copied = true;
+  try { await navigator.clipboard.writeText(url); } catch { copied = false; }
+  get('app-update-label').textContent = t(copied ? 'Link copied. Paste it into Chrome to download: {url}' : 'Open this address in Chrome to download: {url}', { url });
+});
+get('app-update-later').addEventListener('click', () => {
+  localStorage.setItem('chatlingua-update-later', latestApp.code + ':' + (Date.now() + 86_400_000));
+  get('app-update').hidden = true;
+});
+checkAppUpdate();
+setInterval(checkAppUpdate, 3_600_000);
 globalThis.androidPictureInPicture = active => document.body.classList.toggle('android-pip', Boolean(active));
 const idle = () => !call && !ui.start.disabled && !document.hidden && get('incoming-call').hidden
   && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input, textarea, select');

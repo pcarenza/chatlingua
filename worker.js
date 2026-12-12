@@ -196,6 +196,10 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const method = request.method;
+    // A short link to the Android app that is easy to copy or type.
+    if (method === 'GET' && url.pathname === '/app') {
+      return Response.redirect('https://chatlingua-download.pcarenza.workers.dev/ChatLingua-Cloudflare.apk', 302);
+    }
     const asset = Object.hasOwn(assets, url.pathname) && assets[url.pathname];
     if (method === 'GET' && asset) {
       const body = url.pathname === '/' && env.ROOMS
@@ -208,7 +212,7 @@ export default {
         'Content-Type': asset.type + '; charset=utf-8',
         'Cache-Control': 'no-cache',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
+        'Content-Security-Policy': "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://chatlingua-download.pcarenza.workers.dev/version.json https://cdn.jsdelivr.net https://storage.googleapis.com; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
         'Referrer-Policy': 'no-referrer',
       } });
     }

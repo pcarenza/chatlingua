@@ -111,6 +111,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (BuildConfig.APPLICATION_ID.endsWith(".cloudflare")) UpdateCheck.schedule(this);
         web = new WebView(this);
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -597,6 +598,11 @@ public final class MainActivity extends Activity {
                 if (prefs.getBoolean("askedNotifications", false)) return;
                 prefs.edit().putBoolean("askedNotifications", true).apply();
                 requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
+            });
+        }
+        @JavascriptInterface public void openDownload() {
+            runOnUiThread(() -> {
+                try { startActivity(UpdateCheck.downloadIntent()); } catch (RuntimeException ignored) {}
             });
         }
         @JavascriptInterface public void callStarted() {

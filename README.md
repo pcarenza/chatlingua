@@ -34,4 +34,4 @@ The Cloudflare build uses a SQLite-backed Durable Object for temporary room stat
 
 ### Android APK download
 
-The [Cloudflare APK download](https://chatlingua-download.pcarenza.workers.dev/ChatLingua-Cloudflare.apk) is hosted by a separate Worker. To refresh it, build with `gradle -p android assembleDebug -PchatlinguaArm64=true`, copy the signed APK to `outputs/apk-public/ChatLingua-Cloudflare.apk`, copy `downloads/_headers` into that same directory, and run `npx --yes wrangler@4.167.0 deploy --config downloads/wrangler.toml`. The linked build supports ARM64 Android devices such as the Pixel 9a.
+The [Cloudflare APK download](https://chatlingua-download.pcarenza.workers.dev/ChatLingua-Cloudflare.apk) is hosted by a separate Worker. To refresh it, build with `gradle -p android assembleDebug -PchatlinguaArm64=true` and run `npm run deploy:apk`. It also publishes `version.json`, which installed apps check to offer the new version, so raise `versionCode` in `android/app/build.gradle` for every release. The linked build supports ARM64 Android devices such as the Pixel 9a.
