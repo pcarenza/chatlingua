@@ -1,6 +1,6 @@
 # Step 1 plan: chat that works without a call
 
-Status: stage 1 is built and tested locally, not deployed. Stages 2–5 are not started. Written 2026-12-12.
+Status: stages 1 and 2 are built and tested locally, not deployed. Stages 3–5 are not started. Written 2026-12-12.
 
 ## Goal
 
@@ -58,7 +58,7 @@ What this doesn't cover:
 
 ### On the device
 
-- `chat-crypto.js` for keys and encryption, `chat-store.js` for saved history (IndexedDB), and `conversations.js` for the screen and sending. Add all three to `build-site.js` and `server.js`. `app.js` is already about 3,400 lines, so it only gets the connections to these.
+- `chat-crypto.js` for keys and encryption, `chat-store.js` for saved history (IndexedDB), `chat-sync.js` for the connection and sending queue, and `conversations.js` for the screen. Add all four to `build-site.js` and `server.js`. `app.js` is already about 3,400 lines, so it only gets the connections to these.
 - Reuse the existing translation and message display. They need separating from the active call first.
 - Only one open tab sends and receives at a time, so two tabs can't handle the same message twice.
 
@@ -81,7 +81,7 @@ Each stage can be tested alone. Chat stays behind a hidden setting until stage 5
 | Stage | Work | Done when | Size |
 |---|---|---|---|
 | 1. Delivery | `messages.js`, WebSocket, limits, cookie renewal | Automated tests pass for offline delivery, retries, duplicates, expiry and non-contacts | 1 session |
-| 2. Encryption and history | `chat-crypto.js`, `chat-store.js` | Messages survive a reload, altered messages are rejected, and the server database holds no readable text | 1 session |
+| 2. Encryption and history | `chat-crypto.js`, `chat-store.js`, `chat-sync.js` | Messages survive a reload, altered messages are rejected, and the server database holds no readable text | 1 session |
 | 3. Conversation screen | `conversations.js`, Message button, unread counts, ticks, translation, four languages | Two browser profiles can chat with one of them offline | 1–2 sessions |
 | 4. Notifications | Push changes, Android 0.1.7, ringing over the WebSocket | A closed phone is notified, and tapping opens the right chat | 1 session |
 | 5. Real use | Two-phone test, fixes, turn it on | A few days of use with no lost or repeated messages | 1 session |

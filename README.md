@@ -28,7 +28,7 @@ The Cloudflare build uses a SQLite-backed Durable Object for temporary room stat
 
 - The primary HTTPS origin is [ChatLingua on Cloudflare](https://chatlingua.pcarenza.workers.dev/).
 - Run `npm run build:worker` to generate the Worker bundle inputs, `npm run dev:cloudflare` to start Wrangler locally, or `npm run deploy:cloudflare` to deploy to the Cloudflare account in `wrangler.toml`.
-- Run `npm test` for the message delivery tests. To include the end-to-end ones, start `npm run dev:cloudflare` and set `CHATLINGUA_URL=http://localhost:8787`. Restart it after server changes if they do not seem to apply. Message frames are described at the top of `messages.js`.
+- Run `npm test` for the saved chat tests. To include the end-to-end ones, start `npm run dev:cloudflare` and set `CHATLINGUA_URL=http://localhost:8787`. Some of those also need Chrome or Edge installed. Restart it after server changes if they do not seem to apply. Message frames are described at the top of `messages.js`.
 - Relay configuration is the `ICE_SERVERS` Worker secret. Update it with `npx --yes wrangler@4.167.0 secret put ICE_SERVERS` using your Metered ICE server array. Keep the credentials out of Git.
 - Run `gradle -p android assembleDebug` to build **ChatLingua Cloudflare**. Look for the orange cloud icon. It has a separate application ID and can coexist with the original app. For a legacy build that targets the original site, pass `-PchatlinguaCloudflare=false`.
 - To continue in Claude Code, open the repository folder and run `claude`. The project guidance is in `CLAUDE.md`.
