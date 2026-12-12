@@ -353,6 +353,16 @@ test('phone chat toggle, incoming call controls and draft restoration', { ...opt
   const baseline = await viewport();
   assert.ok(!baseline.includes('interactive-widget'));
   await phone.run(() => { for (let i = 0; i < 7; i++) document.querySelector('.brand').click(); });
+  assert.deepEqual(await phone.run(() => {
+    const toast = document.getElementById('toast');
+    const rect = toast.getBoundingClientRect();
+    return [
+      toast.classList.contains('show'),
+      toast.textContent,
+      getComputedStyle(toast).display !== 'none',
+      rect.width > 0 && rect.height > 0,
+    ];
+  }), [true, 'Saved chat is on.', true, true]);
   await until(() => phone.run(() => !!document.querySelector('.conversation-open')), 'logo enabled chat');
   await phone.run(() => {
     document.querySelector('.conversation-open').click();
@@ -407,3 +417,4 @@ test('incoming edits and deletes clear translations and reject stale translation
   assert.equal((await ben.history(ana.code))[0].translation, undefined);
   assert.equal(await cache(edited), false);
 });
+

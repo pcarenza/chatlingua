@@ -157,9 +157,9 @@ select { display: block; width: 100%; margin-top: .35rem; background: #111c1e; c
 .chat-preview { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; padding: .5rem .8rem; background: #0b1415ed; border-radius: 8px; font-size: clamp(.95rem, 2vw, 1.15rem); overflow-wrap: anywhere; white-space: pre-wrap; cursor: pointer; pointer-events: auto; transition: opacity .4s; }
 .chat-preview strong { font-weight: 700; color: var(--accent); }
 .chat-preview.fade { opacity: 0; }
-.toast { position: absolute; top: 1rem; left: 50%; z-index: 4; transform: translateX(-50%); padding: .4rem .9rem; background: #0b1415ed; border-radius: 99px; font-size: .95rem; opacity: 0; pointer-events: none; transition: opacity .25s; }
+.toast { position: absolute; top: 1rem; left: 50%; z-index: 4; transform: translateX(-50%); width: max-content; max-width: calc(100% - 2rem); text-align: center; padding: .4rem .9rem; background: #0b1415ed; border-radius: 99px; font-size: .95rem; opacity: 0; pointer-events: none; transition: opacity .25s; }
 .toast.show { opacity: 1; }
-body:not(.in-call) :is(#settings, #fullscreen, #chat-close, #settings-close, .chat-previews, .toast) { display: none; }
+body:not(.in-call) :is(#settings, #fullscreen, #chat-close, #settings-close, .chat-previews) { display: none; }
 .settings-backdrop { position: fixed; inset: 0; z-index: 59; background: rgba(0, 0, 0, .35); }
 
 body.in-call { overflow: hidden; }
