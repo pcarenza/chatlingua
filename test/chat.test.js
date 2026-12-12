@@ -397,6 +397,51 @@ test('phone chat toggle, incoming call controls and draft restoration', { ...opt
   assert.equal(await phone.run(() => document.querySelector('.conversation textarea').value), 'Unsent draft');
 });
 
+test('unsent conversation draft persists across tab reload and clears after send', options, async () => {
+  const openAna = await browser.person();
+  const ben = await openTab(await browser.person());
+  const setup = await openAna(base);
+  const anaCode = await setup.run(async other => {
+    localStorage.setItem('chatlingua.savedChat', '1');
+    const post = (path, body) => fetch('/api/contacts/' + path, { method: 'POST', body: JSON.stringify(body) });
+    const { code } = await (await post('profile', {})).json();
+    await post('save', { code: other, label: 'Ben' });
+    return code;
+  }, ben.code);
+  await ben.save(anaCode);
+  await setup.close();
+
+  const openConversation = page => until(() => page.run(() => {
+    const button = document.querySelector('.conversation-open');
+    button?.click();
+    return !!button;
+  }), 'opening the conversation');
+
+  const first = await openAna(base);
+  await openConversation(first);
+  await first.run(() => {
+    const area = document.querySelector('.conversation textarea');
+    area.value = 'Draft that survives reload';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const stored = await first.run(profile => localStorage.getItem('chatlingua.savedChatDrafts.' + profile), anaCode);
+  assert.deepEqual(JSON.parse(stored), { [ben.code]: { text: 'Draft that survives reload' } });
+  await first.close();
+
+  const second = await openAna(base);
+  await openConversation(second);
+  assert.equal(await second.run(() => document.querySelector('.conversation textarea').value), 'Draft that survives reload');
+  await second.run(() => document.querySelector('.conversation form').requestSubmit());
+  await until(() => second.run(() => document.querySelector('.conversation textarea').value === ''), 'draft sent and cleared');
+  assert.equal(await second.run(profile => localStorage.getItem('chatlingua.savedChatDrafts.' + profile), anaCode), null);
+  await second.close();
+
+  const third = await openAna(base);
+  await openConversation(third);
+  assert.equal(await third.run(() => document.querySelector('.conversation textarea').value), '');
+  await third.close();
+});
+
 
 test('incoming edits and deletes clear translations and reject stale translation results', options, async () => {
   const { ana, ben } = await friends();

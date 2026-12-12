@@ -123,11 +123,51 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   const anchor = document.createComment('incoming-call');
   incoming.before(anchor);
   const drafts = new Map();
+  const draftsKey = () => 'chatlingua.savedChatDrafts.' + profile;
+  function readDrafts() {
+    if (!profile) return {};
+    try {
+      const parsed = JSON.parse(localStorage.getItem(draftsKey()) || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  function loadDraft(code) {
+    const entry = readDrafts()[code];
+    if (!entry || typeof entry !== 'object') return {};
+    const text = typeof entry.text === 'string' ? entry.text : '';
+    const mode = entry.mode === 'edit' || entry.mode === 'reply' ? entry.mode : undefined;
+    const message = mode && entry.message && typeof entry.message === 'object'
+      ? { id: entry.message.id, text: entry.message.text }
+      : undefined;
+    return { text, mode: message ? mode : undefined, message };
+  }
+  function saveDraft(code, draft) {
+    if (!profile) return;
+    try {
+      const map = readDrafts();
+      if (draft?.text || draft?.mode) {
+        map[code] = {
+          text: draft.text || '',
+          ...(draft.mode ? {
+            mode: draft.mode,
+            message: draft.message ? { id: draft.message.id, text: draft.message.text } : undefined,
+          } : {}),
+        };
+      } else {
+        delete map[code];
+      }
+      if (Object.keys(map).length) localStorage.setItem(draftsKey(), JSON.stringify(map));
+      else localStorage.removeItem(draftsKey());
+    } catch {}
+  }
   const viewport = document.querySelector('meta[name=viewport]');
   const defaultViewport = viewport.content;
   function close() {
     if (!active) return;
     Object.assign(active.draft, { text: input.value, mode: active.mode, message: active.message });
+    saveDraft(active.contact.code, active.draft);
     viewport.content = defaultViewport;
     active.download.abort();
     for (const translator of active.translators.values()) translator.destroy();
@@ -143,24 +183,34 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     event.preventDefault();
     close();
   });
-  function setMode(mode, message) {
+  function setMode(mode, message, persist = true) {
     context.replaceChildren();
     if (active) {
       active.mode = mode;
       active.message = message;
     }
     send.textContent = t(mode === 'edit' ? 'Save' : 'Send');
-    if (!mode) return;
-    make('span', mode === 'edit' ? 'Editing message' : 'Replying to message', context);
-    if (mode === 'reply') make('blockquote', '', context).textContent = message.text;
-    button(mode === 'edit' ? 'Cancel editing' : 'Cancel reply', context, () => {
-      if (mode === 'edit') input.value = '';
-      setMode();
+    if (mode) {
+      make('span', mode === 'edit' ? 'Editing message' : 'Replying to message', context);
+      if (mode === 'reply') make('blockquote', '', context).textContent = message.text;
+      button(mode === 'edit' ? 'Cancel editing' : 'Cancel reply', context, () => {
+        if (mode === 'edit') input.value = '';
+        setMode();
+        input.focus();
+      });
+      if (mode === 'edit') input.value = message.text;
       input.focus();
-    });
-    if (mode === 'edit') input.value = message.text;
-    input.focus();
+    }
+    if (active && persist) {
+      Object.assign(active.draft, { text: input.value, mode, message });
+      saveDraft(active.contact.code, active.draft);
+    }
   }
+  input.addEventListener('input', () => {
+    if (!active) return;
+    active.draft.text = input.value;
+    saveDraft(active.contact.code, active.draft);
+  });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && matchMedia('(pointer: fine)').matches) {
       event.preventDefault();
@@ -183,6 +233,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       if (screen.mode === 'edit') await sync.edit(screen.contact.code, screen.message.id, { text, locale });
       else await sync.send(screen.contact.code, { text, locale, replyTo: screen.message?.id });
       Object.assign(draft, { text: '', mode: undefined, message: undefined });
+      saveDraft(screen.contact.code, draft);
       if (active?.draft === draft) {
         input.value = '';
         active.scrollToEnd = true;
@@ -445,7 +496,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         const current = contacts.get(contact.code);
         if (!current) return;
         if (!ready) initialize();
-        const draft = drafts.get(current.code) || {};
+        const draft = drafts.get(current.code) || loadDraft(current.code);
         drafts.set(current.code, draft);
         active = { draft, contact: current, limit: 50, rows: new Map(), version: 0,
           download: new AbortController(), attempts: new Set(), translators: new Map(), queue: Promise.resolve() };
@@ -458,7 +509,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         dialog.prepend(incoming);
         viewport.content = defaultViewport + ', interactive-widget=resizes-content';
         dialog.showModal();
-        setMode(draft?.mode, draft?.message);
+        setMode(draft?.mode, draft?.message, false);
         input.value = draft?.text || '';
         input.focus();
         refresh();
