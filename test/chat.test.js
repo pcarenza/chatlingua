@@ -418,3 +418,80 @@ test('incoming edits and deletes clear translations and reject stale translation
   assert.equal(await cache(edited), false);
 });
 
+test('Android single-translator cache switches source languages without breaking subsequent translations', options, async () => {
+  const ana = await openTab(await browser.person());
+  const openBen = await browser.person();
+  const setupBen = await openBen(base);
+  const benCode = await setupBen.run(async other => {
+    localStorage.setItem('chatlingua.savedChat', '1');
+    localStorage.setItem('chatlingua-languages', JSON.stringify({ spoken: 'en-US', source: 'en-US', target: 'en-US' }));
+    const { code } = await (await fetch('/api/contacts/profile', { method: 'POST', body: '{}' })).json();
+    const saved = await fetch('/api/contacts/save', { method: 'POST', body: JSON.stringify({ code: other, label: 'Ana' }) });
+    if (!saved.ok) throw new Error('Could not save contact');
+    return code;
+  }, ana.code);
+  await setupBen.close();
+  await ana.save(benCode);
+  await ana.online();
+
+  const ben = await openBen(base, { init: () => {
+    window.androidChecks = { requests: 0, prepares: [], releases: [] };
+    let translatorId = 0;
+    let activeSource = '';
+    let activeTarget = '';
+    const originalFetch = window.fetch;
+    window.fetch = (...args) => {
+      if (args[0] === '/api/translate') window.androidChecks.requests++;
+      return originalFetch(...args);
+    };
+    globalThis.ChatLinguaAndroid = {
+      prepare(id, source, target) {
+        translatorId = id;
+        activeSource = source;
+        activeTarget = target;
+        window.androidChecks.prepares.push([source, target]);
+        queueMicrotask(() => {
+          if (translatorId !== id) globalThis.androidTranslationError(id, 'Translation session ended.');
+          else globalThis.androidTranslationResult(id, '');
+        });
+      },
+      translate(id, owner, text) {
+        queueMicrotask(() => {
+          if (!translatorId || translatorId !== owner) globalThis.androidTranslationError(id, 'Translation session ended.');
+          else globalThis.androidTranslationResult(id, `[${activeSource}->${activeTarget}] ${text}`);
+        });
+      },
+      release(id) {
+        window.androidChecks.releases.push(id);
+        if (translatorId === id) translatorId = 0;
+      },
+    };
+  } });
+
+  await until(() => ben.run(() => {
+    const button = document.querySelector('.conversation-open');
+    button?.click();
+    return !!button;
+  }), 'opening the conversation');
+  await until(() => ben.run(() => document.querySelector('.conversation details p').textContent
+    && !document.querySelector('.conversation [role="status"]').textContent), 'Ben is connected');
+
+  const translated = expected => until(() => ben.run(text =>
+    [...document.querySelectorAll('.conversation-log article > div:not(.chat-original)')]
+      .some(node => node.textContent === text), expected), `translation: ${expected}`);
+
+  await ana.send(benCode, 'Hola', { locale: 'es-ES' });
+  await translated('[es->en] Hola');
+
+  await ana.send(benCode, 'Bonjour', { locale: 'fr-FR' });
+  await translated('[fr->en] Bonjour');
+
+  await ana.send(benCode, 'Adiós', { locale: 'es-ES' });
+  await translated('[es->en] Adiós');
+
+  assert.equal(await ben.run(() => document.querySelector('.conversation [role="alert"]').textContent), '');
+  const checks = await ben.run(() => window.androidChecks);
+  assert.equal(checks.requests, 0);
+  assert.deepEqual(checks.prepares, [['es', 'en'], ['fr', 'en'], ['es', 'en']]);
+  assert.equal(checks.releases.length, 2);
+});

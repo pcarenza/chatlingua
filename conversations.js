@@ -239,13 +239,23 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         translator = undefined;
       }
       if (!translator) {
-        if (globalThis.ChatLinguaAndroid) translator = await androidTranslator(source, language);
-        else translator = await savedBrowserTranslator(source, language, screen.download.signal);
+        if (globalThis.ChatLinguaAndroid) {
+          for (const previous of screen.translators.values()) previous.destroy();
+          screen.translators.clear();
+          translator = await androidTranslator(source, language);
+        } else translator = await savedBrowserTranslator(source, language, screen.download.signal);
         if (active !== screen) { translator?.destroy(); return; }
         screen.translators.set(pair, translator);
       }
       if (targetFor(screen) !== target || (translator.online && !onlineAllowed())) return;
-      const text = await translateText(translator, message.text);
+      let text;
+      try {
+        text = await translateText(translator, message.text);
+      } catch (error) {
+        if (screen.translators.get(pair) === translator) screen.translators.delete(pair);
+        translator.destroy();
+        throw error;
+      }
       if (!text?.trim()) throw new Error();
       if (active === screen && targetFor(screen) === target &&
           await store.saveTranslation(message, { text, target, online: !!translator.online })) {
