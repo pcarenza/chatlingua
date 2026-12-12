@@ -5,6 +5,8 @@ const randomHex = bytes => Array.from(crypto.getRandomValues(new Uint8Array(byte
 const json = (value, status = 200, headers = {}) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
 const error = (message, status) => json({ error: message }, status);
 const cookieName = '__Host-chatlingua';
+const cookieToken = request => request.headers.get('Cookie')?.split(/;\s*/).find(item => item.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+const setCookie = token => ({ 'Set-Cookie': cookieName + '=' + token + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000' });
 const codePattern = /^[a-f0-9]{12}$/;
 const ringLifetime = 45_000;
 const maxSubscriptions = 5;
@@ -47,6 +49,12 @@ export class ContactService {
     return this.sql.exec(query, ...bindings).toArray()[0];
   }
 
+  // The profile that a request's cookie belongs to, if any.
+  profile(request) {
+    const token = cookieToken(request);
+    return token && this.first('SELECT code FROM profiles WHERE token = ?', token);
+  }
+
   // Best-effort Web Push to every device of a profile; dead subscriptions are removed.
   push(owner, message, options) {
     this.pushFcm(owner, message);
@@ -80,14 +88,13 @@ export class ContactService {
   async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname.slice('/api/contacts'.length);
-    const token = request.headers.get('Cookie')?.split(/;\s*/).find(item => item.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
-    let profile = token && this.first('SELECT code FROM profiles WHERE token = ?', token);
+    const profile = this.profile(request);
     if (path === '/profile' && request.method === 'POST') {
       if (profile) return json(profile);
       const code = randomHex(6);
       const secret = randomHex(24);
       this.sql.exec('INSERT INTO profiles (code, token) VALUES (?, ?)', code, secret);
-      return json({ code }, 201, { 'Set-Cookie': cookieName + '=' + secret + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000' });
+      return json({ code }, 201, setCookie(secret));
     }
     if (path === '/push-key' && request.method === 'GET') return json({ key: pushConfig(this.env)?.publicKey ?? null });
     if (!profile) return error('Set up your contact code first.', 401);
@@ -104,7 +111,7 @@ export class ContactService {
       return json({ code: owner, contacts, incoming: incoming.filter(ring => {
         const room = this.rooms.read(ring.room);
         return room && room.expires > now && !JSON.parse(room.state).guest;
-      }) });
+      }) }, 200, setCookie(cookieToken(request))); // Renewed on every visit, so a contact code in use never expires.
     }
     if (request.method !== 'POST') return error('Method unavailable.', 405);
     const reader = request.body?.getReader();

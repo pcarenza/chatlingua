@@ -1,4 +1,5 @@
 import { ContactService } from './contacts.js';
+import { MessageService } from './messages.js';
 import { DurableObject } from 'cloudflare:workers';
 import worker, { handleRooms } from './dist/server/index.js';
 
@@ -53,6 +54,22 @@ export class RoomService extends DurableObject {
     };
     this.contacts = new ContactService(sql, this.rooms, request => handleRooms(request, this.env, this.rooms),
       this.env, promise => ctx.waitUntil(promise));
+    this.messages = new MessageService(ctx, this.contacts);
+    // Answers keep-alive pings without waking this object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  webSocketMessage(socket, data) {
+    this.messages.receive(socket, data);
+  }
+
+  // Completes the closing handshake; otherwise the app waits 10 seconds for it.
+  webSocketClose(socket) {
+    this.messages.close(socket, 1000, 'closed');
+  }
+
+  alarm() {
+    return this.messages.cleanUp();
   }
 
   // Diagnostics reports: POST stores one and returns a short code; GET /api/diagnostics/<code> reads it back.
@@ -83,6 +100,7 @@ export class RoomService extends DurableObject {
     const path = new URL(request.url).pathname;
     if (path === '/api/diagnostics' || path.startsWith('/api/diagnostics/')) return this.diagnostics(request, path);
     if (path === '/api/contacts' || path.startsWith('/api/contacts/')) return this.contacts.fetch(request);
+    if (path === '/api/messages/socket') return this.messages.connect(request);
     const leaving = request.method === 'POST' && /^\/api\/rooms\/([a-f0-9]{36})\/leave$/.exec(path);
     // The caller hung up: dismiss the ring on the recipient's devices before the room disappears.
     if (leaving) this.contacts.cancelRing(leaving[1]);
