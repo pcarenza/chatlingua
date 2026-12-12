@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { get } from 'node:http';
 import { test } from 'node:test';
 
 const base = process.env.CHATLINGUA_URL;
@@ -60,6 +61,29 @@ test('refuses sockets without the right cookie and origin', options, async () =>
   await assert.rejects(open({ Cookie: ana.cookie }).opened);
   await assert.rejects(open({ Origin: origin }).opened);
   assert.equal((await fetch(base + '/api/messages/socket', { headers: { Cookie: ana.cookie, Origin: origin } })).status, 426);
+});
+
+test('authenticated profile, contact save and socket upgrade renew the same one-year cookie', options, async () => {
+  const ana = await person(), ben = await person();
+  const expected = ana.cookie + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000';
+  for (const [path, body] of [['/profile', {}], ['/save', { code: ben.code, label: 'Friend' }]]) {
+    const { response } = await api(path, body, ana.cookie);
+    assert.ok(response.ok);
+    assert.equal(response.headers.get('set-cookie'), expected);
+  }
+  const renewed = await new Promise((resolve, reject) => {
+    const req = get(base + '/api/messages/socket', { headers: {
+      Cookie: ana.cookie, Origin: new URL(base).origin, Connection: 'Upgrade', Upgrade: 'websocket',
+      'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+    } });
+    req.on('error', reject);
+    req.on('response', response => { response.resume(); reject(new Error('Expected an upgrade')); });
+    req.on('upgrade', (response, socket) => {
+      socket.destroy();
+      resolve(response.headers['set-cookie']);
+    });
+  });
+  assert.deepEqual(renewed, [expected]);
 });
 
 test('delivers offline and live, and carries on after the server sleeps', options, async () => {

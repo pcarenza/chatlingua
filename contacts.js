@@ -86,10 +86,22 @@ export class ContactService {
     if (ring) this.push(ring.recipient, { type: 'cancel', room }, { ttl: 30 });
   }
 
+  renewalHeaders(request) {
+    return setCookie(cookieToken(request));
+  }
+
   async fetch(request) {
+    const profile = this.profile(request);
+    const response = await this.handle(request, profile);
+    if (profile && response.ok) {
+      response.headers.set('Set-Cookie', this.renewalHeaders(request)['Set-Cookie']);
+    }
+    return response;
+  }
+
+  async handle(request, profile) {
     const url = new URL(request.url);
     const path = url.pathname.slice('/api/contacts'.length);
-    const profile = this.profile(request);
     if (path === '/profile' && request.method === 'POST') {
       if (profile) return json(profile);
       const code = randomHex(6);
@@ -112,7 +124,7 @@ export class ContactService {
       return json({ code: owner, contacts, incoming: incoming.filter(ring => {
         const room = this.rooms.read(ring.room);
         return room && room.expires > now && !JSON.parse(room.state).guest;
-      }) }, 200, setCookie(cookieToken(request))); // Renewed on every visit, so a contact code in use never expires.
+      }) });
     }
     if (request.method !== 'POST') return error('Method unavailable.', 405);
     const reader = request.body?.getReader();

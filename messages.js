@@ -86,7 +86,7 @@ export class MessageService {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, [profile]);
     server.serializeAttachment({ profile });
-    return new Response(null, { status: 101, webSocket: client });
+    return new Response(null, { status: 101, webSocket: client, headers: this.contacts.renewalHeaders(request) });
   }
 
   receive(socket, data) {
