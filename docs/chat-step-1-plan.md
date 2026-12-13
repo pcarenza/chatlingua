@@ -1,6 +1,6 @@
 # Step 1 plan: chat that works without a call
 
-Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 to 4.3 are deployed (build `d1842ecce9252fab`, 2026-12-12) and in Android 0.1.7. Android 0.1.8 adds faster answering, so message notifications move to 0.1.9. The phone check after the deployment is still to do. Stage 5 is not started. Written 2026-12-12.
+Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 to 4.3 are deployed (build `d1842ecce9252fab`, 2026-12-12) and in Android 0.1.7. Android 0.1.8 adds faster answering, so message notifications move to 0.1.9. Answering was checked on phones the same day. Stage 5 is not started. Written 2026-12-12.
 
 ## Goal
 
@@ -189,6 +189,8 @@ Translations and key-change notices go with the rest. Remembered keys stay, so a
 - **Tested:** each rule with a fake clock on both stores. Deleting about 20,000 messages at once took 4 seconds on the emulator, but a normal day deletes far fewer. The first real deletion can't happen before 11 January 2027, so this has time to settle.
 
 ### 4.4 Ringing over the WebSocket
+
+Status: written and tested in Chrome, not deployed. A ring, decline, hang-up or answer reached the other browser or tab in 0.1 to 0.9 seconds. An idle hour took 12 contact checks instead of 174. A decline also goes to the caller. Not tested in the Android app.
 
 An open app now asks for incoming calls every 20 seconds (4,320 requests a day).
 

@@ -81,3 +81,88 @@ test('answering a call that is gone returns to the start screen', options, async
   assert.ok(await page.run(() => !document.querySelector('#start').hidden && !document.querySelector('#start').disabled));
   await browser.clear();
 });
+
+test('rings, declines, hang-ups and answers reach open apps within two seconds', options, async t => {
+  const [openAna, openBen] = [await browser.person(), await browser.person()];
+  // Counts how often the app starts showing a ring.
+  const watch = () => {
+    localStorage.setItem('chatlingua.savedChat', '1');
+    window.rings = 0;
+    new BroadcastChannel('chatlingua-chat').onmessage = ({ data }) => { if (data.online) window.connected = true; };
+    addEventListener('DOMContentLoaded', () => {
+      const panel = document.querySelector('#incoming-call');
+      let before = false;
+      new MutationObserver(() => {
+        const now = !panel.hidden;
+        if (now && !before) rings++;
+        before = now;
+      }).observe(panel, { attributeFilter: ['hidden'] });
+    });
+  };
+  const [ana0, ben0] = [await openAna(base), await openBen(base)];
+  const [anaCode, benCode] = [(await ana0.run(post, '/profile', {})).code, (await ben0.run(post, '/profile', {})).code];
+  await ana0.run(post, '/save', { code: benCode, label: 'Ben' });
+  await ben0.run(post, '/save', { code: anaCode, label: 'Ana' });
+  await ana0.close();
+  await ben0.close();
+  const ana = await openAna(base, { init: watch });
+  const tabs = [await openBen(base, { init: watch }), await openBen(base, { init: watch })];
+  await until(async () => (await Promise.all(tabs.map(page => page.run(() => window.connected)))).every(Boolean), 'the connection');
+  // The check that comes with connecting must be over, so it can't be what finds the call.
+  await sleep(2000);
+
+  const ringing = page => page.run(() => !document.querySelector('#incoming-call').hidden);
+  const within = async (what, check) => {
+    const started = Date.now();
+    await until(check, what);
+    const took = Date.now() - started;
+    t.diagnostic(what + ': ' + took + ' ms');
+    assert.ok(took < 2000, what + ' took ' + took + ' ms');
+  };
+  const both = async shown => (await Promise.all(tabs.map(ringing))).every(value => value === shown);
+  const dial = async () => {
+    await until(() => ana.run(() => document.querySelector('#contact-list button')?.disabled === false), 'the Call button');
+    await ana.run(() => document.querySelector('#contact-list button').click());
+    await until(async () => await statusOf(ana) === 'Ringing', 'the call to start');
+  };
+
+  await dial();
+  await within('ring', () => both(true));
+  await tabs[1].run(() => document.querySelector('#decline-call').click());
+  await within('decline, at the caller and in the other tab', async () => await statusOf(ana) === 'Call declined' && both(false));
+
+  await dial();
+  await within('second ring', () => both(true));
+  await ana.run(() => document.querySelector('#end').click());
+  await within('hang-up', () => both(false));
+
+  await dial();
+  await within('third ring', () => both(true));
+  await tabs[0].run(() => document.querySelector('#accept-call').click());
+  await within('answer, in the other tab', async () => !await ringing(tabs[1]));
+  await until(async () => await statusOf(ana) === 'In call', 'the call to connect');
+  assert.deepEqual(await Promise.all(tabs.map(page => page.run(() => rings))), [3, 3], 'each call rang once');
+  await browser.clear();
+});
+
+test('without a connection, the app still looks for calls every 20 seconds', options, async () => {
+  const open = await browser.person();
+  await (await open(base)).run(post, '/profile', {});
+  const page = await open(base, { init: () => {
+    localStorage.setItem('chatlingua.savedChat', '1');
+    window.reads = [];
+    window.refused = 0;
+    window.WebSocket = class { constructor() { refused++; throw new Error('No connection'); } };
+    const load = window.fetch;
+    window.fetch = (...args) => {
+      if (args[0] === '/api/contacts') reads.push(performance.now());
+      return load(...args);
+    };
+  } });
+  await sleep(22_000);
+  const { refused, reads } = await page.run(() => ({ refused, reads }));
+  assert.ok(refused > 0, 'it tried to connect');
+  const gap = reads.at(-1) - reads[0];
+  assert.ok(reads.length === 2 && gap >= 19_000, 'one more check, about 20 seconds later: ' + reads.map(Math.round));
+  await browser.clear();
+});

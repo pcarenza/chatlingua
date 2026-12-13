@@ -16,6 +16,7 @@
 //   message        { id, from, device, key, body, at }   device and key are the sender's
 //   receipts       { receipts: [{ id, to, device, state, at }] }
 //   read-saved     { messages }
+//   calls          {}                                    a call started or stopped ringing; the contact list says which
 //   error          { code, id?, profile?, devices?, retry? }
 // Receipt states: delivered, read, expired (waited too long), resend (that device is gone; encrypt for the new one).
 
@@ -275,6 +276,10 @@ export class MessageService {
   sendReceipts(sockets, rows) {
     const receipts = rows.map(({ id, recipient, device, state, sent }) => ({ id, to: recipient, device, state, at: sent }));
     for (const socket of sockets) this.reply(socket, { type: 'receipts', receipts });
+  }
+
+  callsChanged(profile) {
+    for (const socket of this.active(profile)) this.reply(socket, { type: 'calls' });
   }
 
   contactAdded(owner, code) {

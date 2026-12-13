@@ -10,8 +10,9 @@ const blockedRetry = 5 * 60_000;
 const batch = 100;
 const day = 86_400_000;
 
-// profile is my contact code. onChange(code) runs when a chat changed, onStatus(online) when the connection does.
-export function createChatSync({ store, profile, onChange = () => {}, onStatus = () => {} }) {
+// profile is my contact code. onChange(code) runs when a chat changed, onStatus(online) when the connection does, and
+// onCalls() when a call started or stopped ringing.
+export function createChatSync({ store, profile, onChange = () => {}, onStatus = () => {}, onCalls = () => {} }) {
   const stopping = new AbortController();
   const { signal } = stopping;
   // Every tab can write messages, but only the one holding the lock sends and receives.
@@ -39,6 +40,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     if (data.profile === profile) {
       if (data.askStatus && leader && connected !== undefined) channel.postMessage({ profile, online: connected });
       if (!leader && typeof data.online === 'boolean') onStatus(data.online);
+      if (data.calls) onCalls();
     }
     if (data.changed) onChange(data.changed);
     if (data.push) link?.push();
@@ -211,6 +213,10 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
         for (const chat of await store.receipts(receipts)) changed(chat);
         tell('receipts-saved', { receipts });
         if (receipts.some(({ state }) => state === 'resend')) sendQueue();
+      },
+      calls() {
+        onCalls();
+        if (!signal.aborted) channel.postMessage({ profile, calls: true });
       },
       'read-saved': ({ messages }) => store.readSaved(messages),
       async error({ code, id, profile: contact, devices, retry }) {

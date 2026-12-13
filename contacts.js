@@ -22,7 +22,8 @@ const validPushEndpoint = value => {
 };
 
 export class ContactService {
-  constructor(sql, rooms, joinRoom, env = {}, waitUntil = promise => promise, onContactAdded = () => {}) {
+  constructor(sql, rooms, joinRoom, env = {}, waitUntil = promise => promise, onContactAdded = () => {}, onCall = () => {}) {
+    this.onCall = onCall;
     this.onContactAdded = onContactAdded;
     this.sql = sql;
     this.env = env;
@@ -56,8 +57,11 @@ export class ContactService {
     return token && this.first('SELECT code FROM profiles WHERE token = ?', token);
   }
 
-  // Best-effort Web Push to every device of a profile; dead subscriptions are removed.
+  // Tells a profile's devices that a call started or stopped ringing. An open app hears it over its connection; the
+  // notification reaches the others, and covers a connection that has died unnoticed.
+  // Best effort; dead subscriptions are removed.
   push(owner, message, options) {
+    this.onCall(owner);
     this.pushFcm(owner, message);
     const config = pushConfig(this.env);
     if (!config) return;
@@ -245,6 +249,8 @@ export class ContactService {
       if (path === '/decline') {
         this.sql.exec('UPDATE rings SET declined = 1 WHERE room = ? AND recipient = ?', room, owner);
         this.push(owner, { type: 'cancel', room }, { ttl: 30 });
+        const caller = this.first('SELECT caller FROM rings WHERE room = ? AND recipient = ?', room, owner)?.caller;
+        if (caller) this.onCall(caller);
         return json({});
       }
       const ring = this.first('SELECT declined, expires FROM rings WHERE room = ? AND caller = ?', room, owner);

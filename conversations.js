@@ -16,7 +16,8 @@ const delivery = {
 };
 const onlineSetting = 'chatlingua.savedChatOnlineTranslation';
 
-export function createConversations({ t, interfaceLocale, sourceLocale, targetLocale, showOriginal, canCall, callContact }) {
+export function createConversations({ t, interfaceLocale, sourceLocale, targetLocale, showOriginal, canCall, callContact,
+  onConnection = () => {}, onCalls = () => {} }) {
   try {
     if (localStorage.getItem('chatlingua.savedChat') !== '1') return;
   } catch { return; }
@@ -458,8 +459,9 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         if (active?.contact.code === code) refresh();
       }, onStatus(connected) {
         online = connected;
+        onConnection(connected);
         refresh();
-      } });
+      }, onCalls });
       sync.start();
       return refreshUnread();
     });
@@ -489,6 +491,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       sync = store = undefined;
       counts = {};
       online = undefined;
+      onConnection(false);
       unreadVersion++;
       drafts.clear();
       profile = state.code;

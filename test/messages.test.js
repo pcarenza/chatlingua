@@ -28,7 +28,7 @@ class FakeSocket {
   }
 }
 
-let db, service, contacts, sockets, alarm, waits;
+let db, service, contacts, sockets, alarm, waits, rooms;
 
 function startService() {
   const sql = { exec(query, ...bindings) {
@@ -40,7 +40,8 @@ function startService() {
     getWebSockets: tag => sockets.filter(socket => socket.tag === tag && socket.readyState === 1),
     waitUntil: promise => waits.push(promise),
   };
-  contacts = new ContactService(sql, { read() {} }, () => {});
+  contacts = new ContactService(sql, { read: id => rooms.get(id) }, () => Response.json({}), {}, promise => waits.push(promise), () => {},
+    profile => service.callsChanged(profile));
   service = new MessageService(ctx, contacts);
 }
 
@@ -51,6 +52,7 @@ beforeEach(() => {
   sockets = [];
   alarm = null;
   waits = [];
+  rooms = new Map();
   startService();
 });
 
@@ -389,4 +391,44 @@ test('adding a one-way contact sends neither person any keys', () => {
   save(ana, ben);
   service.contactAdded(ana.code, ben.code);
   assert.deepEqual([a.take(), b.take()], [[], []]);
+});
+
+test('an open app hears when a call starts and stops ringing', async () => {
+  db.exec('CREATE TABLE rooms (id TEXT PRIMARY KEY, expires INTEGER, state TEXT)');
+  const [ana, ben] = friends();
+  const stranger = connect(person());
+  const [anaSocket, benSocket] = [connect(ana), connect(ben)];
+  const all = [anaSocket, benSocket, stranger];
+  const post = (who, path, body) => {
+    const { token } = db.prepare('SELECT token FROM profiles WHERE code = ?').get(who.code);
+    return contacts.fetch(new Request('https://test/api/contacts' + path, {
+      method: 'POST', headers: { Cookie: '__Host-chatlingua=' + token }, body: JSON.stringify(body),
+    }));
+  };
+  const ring = async () => {
+    const room = randomBytes(18).toString('hex');
+    const state = JSON.stringify({ host: { token: 'host' }, guest: null });
+    rooms.clear();
+    db.exec('DELETE FROM rooms');
+    rooms.set(room, { expires: Date.now() + day, state });
+    db.prepare('INSERT INTO rooms VALUES (?, ?, ?)').run(room, Date.now() + day, state);
+    assert.equal((await post(ana, '/ring', { code: ben.code, room, hostToken: 'host' })).status, 201);
+    return room;
+  };
+  const heard = () => all.map(socket => socket.take('calls'));
+  const calls = [{ type: 'calls' }];
+  heard();
+
+  const declined = await ring();
+  assert.deepEqual(heard(), [[], calls, []], 'only the person being called, without any details');
+  await post(ben, '/decline', { room: declined });
+  assert.deepEqual(heard(), [calls, calls, []], 'a decline also reaches the caller');
+  const missed = await ring();
+  heard();
+  contacts.cancelRing(missed);
+  assert.deepEqual(heard(), [[], calls, []], 'the caller hung up');
+  const answered = await ring();
+  heard();
+  await post(ben, '/accept', { room: answered });
+  assert.deepEqual(heard(), [[], calls, []], 'other tabs stop ringing after an answer');
 });

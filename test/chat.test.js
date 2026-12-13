@@ -558,12 +558,6 @@ test('phone chat toggle, incoming call controls and draft restoration', { ...opt
   await caller.save(code);
   await setup.close();
   const phone = await openPhone(base, { viewport: { width: 375, height: 812 }, init: () => {
-    window.contactReads = [];
-    const realFetch = window.fetch;
-    window.fetch = (...args) => {
-      if (args[0] === '/api/contacts') contactReads.push(performance.now());
-      return realFetch(...args);
-    };
     window.chatSockets = 0;
     window.WebSocket = class extends WebSocket {
       constructor(url, ...args) {
@@ -612,10 +606,6 @@ test('phone chat toggle, incoming call controls and draft restoration', { ...opt
       b.click();
       return focused;
     }, action));
-    if (action === 'decline') {
-      const gap = await phone.run(() => contactReads[1] - contactReads[0]);
-      assert.ok(gap >= 19_000 && gap < 45_000, 'idle contact poll is about 20s and within ring lifetime');
-    }
     if (action === 'decline') await until(() => phone.run(() => document.querySelector('#incoming-call').hidden), 'declined');
   }
   assert.ok(await phone.run(() => !document.querySelector('.conversation').open));

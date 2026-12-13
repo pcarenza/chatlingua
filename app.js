@@ -77,6 +77,10 @@ let overlayTimer;
 let incomingCall;
 let contactState;
 let refreshingContacts = false;
+let refreshAgain = false;
+let ringTimer;
+let chatConnected = false;
+let scheduleContacts = () => {};
 let pendingCallAction;
 let pushSynced = false;
 let askedAndroidNotifications = false;
@@ -277,6 +281,12 @@ function contactStatus(message) {
 
 function showIncoming() {
   incomingCall = !call && !ui.start.disabled ? contactState?.incoming[0] : undefined;
+  clearTimeout(ringTimer);
+  if (incomingCall) {
+    // Look again when it stops ringing. The time left is only right if this device's clock is.
+    const left = incomingCall.expires - Date.now();
+    ringTimer = setTimeout(refreshContacts, left > 0 && left <= 45_000 ? left + 500 : 20_000);
+  }
   // Already answered from the notification, so it must not ring again.
   const answering = Boolean(incomingCall) && pendingCallAction?.action === 'answer' && pendingCallAction.room === incomingCall.room;
   get('incoming-call').hidden = !incomingCall || answering;
@@ -416,6 +426,14 @@ const conversations = createConversations({
   t, interfaceLocale, sourceLocale: () => ui.spoken.value,
   targetLocale: () => ui.target.value, showOriginal: () => get('show-originals').checked,
   canCall: () => !call && !ui.start.disabled, callContact: contact => start({ contact }),
+  onConnection(connected) {
+    if (connected === chatConnected) return;
+    chatConnected = connected;
+    // Something may have started ringing before the connection was there.
+    if (connected) callsChanged();
+    scheduleContacts();
+  },
+  onCalls: callsChanged,
 });
 
 function renderContacts(state) {
@@ -481,6 +499,13 @@ function renderContacts(state) {
   }
 }
 
+// A call started or stopped ringing, here or at the person being called.
+function callsChanged() {
+  if (call) call.checkRingAt = 0;
+  else if (refreshingContacts) refreshAgain = true; // the answer on its way may be too old
+  else refreshContacts();
+}
+
 // Returns true if the list was loaded.
 async function refreshContacts() {
   if (refreshingContacts) return;
@@ -492,6 +517,10 @@ async function refreshContacts() {
     if (error.status !== 401) contactStatus(t('Could not refresh contacts. Retrying when the app is open.'));
   } finally {
     refreshingContacts = false;
+    if (refreshAgain) {
+      refreshAgain = false;
+      callsChanged();
+    }
   }
 }
 
@@ -557,16 +586,21 @@ function setupContacts() {
     if (/^[a-f0-9]{36}$/.test(answerRoom)) globalThis.chatlinguaCallAction('answer', answerRoom);
   }
   refreshContacts();
-  // Stay below the 45-second ring lifetime without spending a request every five seconds.
+  // While connected, the server says when something rings. Without a connection, stay below the 45-second ring lifetime.
   let pollTimer;
   const schedulePoll = () => {
     clearTimeout(pollTimer);
     pollTimer = setTimeout(() => {
       if (contactState && !call) refreshContacts();
       schedulePoll();
-    }, document.hidden ? 30_000 : 20_000);
+    }, chatConnected ? 300_000 : document.hidden ? 30_000 : 20_000);
   };
   schedulePoll();
+  scheduleContacts = schedulePoll;
+  window.addEventListener('online', () => {
+    if (!call) refreshContacts();
+    schedulePoll();
+  });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !call) refreshContacts();
     schedulePoll();
