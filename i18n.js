@@ -10,6 +10,7 @@ Load earlier messages|Cargar mensajes anteriores|Charger les messages précéden
 Translation|Traducción|Traduction|Tradução
 Allow online translation for saved chats|Permitir la traducción en línea de los chats guardados|Autoriser la traduction en ligne des discussions enregistrées|Permitir tradução online das conversas salvas
 Online translation sends the message text to Cloudflare.|La traducción en línea envía el texto del mensaje a Cloudflare.|La traduction en ligne envoie le texte du message à Cloudflare.|A tradução online envia o texto da mensagem para a Cloudflare.
+Messages are kept on this device for 30 days.|Los mensajes se conservan en este dispositivo durante 30 días.|Les messages sont conservés 30 jours sur cet appareil.|As mensagens ficam neste dispositivo por 30 dias.
 Saved messages are translated on this device.|Los mensajes guardados se traducen en este dispositivo.|Les messages enregistrés sont traduits sur cet appareil.|As mensagens salvas são traduzidas neste dispositivo.
 Message ({count})|Mensaje ({count})|Message ({count})|Mensagem ({count})
 Message {name}|Enviar mensaje a {name}|Écrire à {name}|Enviar mensagem para {name}

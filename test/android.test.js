@@ -88,7 +88,8 @@ async function kill() {
   const id = await pid();
   await shell('run-as', app, 'kill', '-9', id);
   await until(async () => await pid() !== id, 'the app to stop');
-  await adb('forward', '--remove-all');
+  // Only tidying up, and adb sometimes refuses it.
+  await adb('forward', '--remove-all').catch(() => {});
 }
 const reset = async () => {
   await shell('pm', 'clear', app);
@@ -321,6 +322,15 @@ test('moves a long history, and keeps the key', options, async t => {
     const { openBrowserDatabase } = await import('/chat-database.js');
     return (await openBrowserDatabase()).transact(['messages'], 'readonly', async messages => (await messages.all()).length);
   }), 0, 'the old copy is deleted');
+  // All of them are from 2023, so only the unread ones and those not reported as read may stay.
+  const { took, left } = await page.run(async () => {
+    const started = performance.now();
+    await store.prune(Date.now());
+    return { took: performance.now() - started, left: (await store.history('c', { limit: 1e6 })).filter(({ unread, readPending }) => unread || readPending).length
+      + '/' + (await store.history('c', { limit: 1e6 })).length };
+  });
+  t.diagnostic('deleting the old ones took ' + Math.round(took) + ' ms');
+  assert.equal(left, '9/9');
   await kill();
 });
 

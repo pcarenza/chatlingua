@@ -221,6 +221,63 @@ for (const android of [false, true]) {
     await until(async () => !await blocked(), 'the reason to clear');
   });
 
+  test('messages are deleted after 30 days on this device' + where, options, async () => {
+    const page = await openTab(await browser.person(), android);
+    await page.run(() => chat.sync.stop());
+    const kept = await page.run(async () => {
+      const { store } = chat;
+      const day = 86_400_000;
+      const start = Date.now();
+      let clock = start;
+      Date.now = () => clock;
+      const ids = {};
+      const at = (days, work) => { clock = start + days * day; return work(); };
+      const receive = name => {
+        ids[name] = crypto.randomUUID();
+        return store.receive('c', { id: ids[name], key: 'k1', at: start, payload: { type: 'text', at: start, text: name, locale: 'en-US' } });
+      };
+      const add = async name => { ids[name] = (await store.addText('c', { text: name, locale: 'en-US' })).id; };
+      const receipt = (name, state) => store.receipts([{ id: ids[name], to: 'c', device: 'd', state }]);
+      const send = async name => {
+        await store.startSending((await store.queued()).find(({ id }) => id === ids[name]).seq, 'd');
+        await store.sent(ids[name], start);
+      };
+
+      for (const name of ['read', 'not reported']) await receive(name);
+      await at(29, () => receive('waited 29 days'));
+      await at(-3000, () => receive('clock was behind'));
+      await at(3000, () => receive('clock was ahead'));
+      await at(0, () => store.markRead('c'));
+      await store.readSaved(Object.entries(ids).filter(([name]) => name !== 'not reported').map(([, id]) => ({ from: 'c', id })));
+      await receive('unread');
+      for (const name of ['arrived', 'expired', 'on its way', 'queued']) await add(name);
+      for (const name of ['arrived', 'expired', 'on its way']) await send(name);
+      await receipt('arrived', 'read');
+      await at(30, () => receipt('expired', 'expired'));
+
+      const names = async () => (await store.history('c')).map(({ text }) => text).sort();
+      const results = {};
+      const everything = (await names()).length;
+      const early = await store.prune(start + 29.9 * day);
+      results.early = [early, (await names()).length === everything];
+      results.changed = await store.prune(start + 31 * day);
+      results.after31 = await names();
+      results.again = await store.prune(start + 31 * day);
+      await store.prune(start + 61 * day);
+      results.after61 = await names();
+      results.counts = [await store.unread(), (await store.readPending()).length, (await store.queued()).length];
+      // The key is still known, so it doesn't count as a new one.
+      await store.receive('c', { id: crypto.randomUUID(), key: 'k1', at: start, payload: undefined });
+      results.notices = (await store.history('c')).filter(({ kind }) => kind === 'key-changed').length;
+      return results;
+    });
+    assert.deepEqual(kept, {
+      early: [[], true], changed: ['c'], again: [], notices: 0, counts: [{ c: 1 }, 1, 1],
+      after31: ['expired', 'not reported', 'on its way', 'queued', 'unread', 'waited 29 days'],
+      after61: ['not reported', 'on its way', 'queued', 'unread'],
+    });
+  });
+
   test('incoming edits and deletes clear translations and reject stale translation results' + where, options, async () => {
     const { ana, ben } = await friends(android);
     const id = await ana.send(ben.code, 'Original text');
@@ -241,6 +298,41 @@ for (const android of [false, true]) {
     assert.equal(await cache(edited), false);
   });
 }
+
+test('old messages are only deleted if this device and the server agree on the date', options, async () => {
+  const page = await openTab(await browser.person());
+  assert.deepEqual(await page.run(async profile => {
+    chat.sync.stop();
+    const { createChatSync } = await import('/chat-sync.js');
+    const now = Date.now();
+    const month = 31 * 86_400_000;
+    const load = window.fetch;
+    const message = { id: crypto.randomUUID(), key: 'k', at: now, payload: { type: 'text', at: now, text: 'Old', locale: 'en-US' } };
+    await chat.store.receive('c', message);
+    await chat.store.markRead('c');
+    await chat.store.readSaved([{ from: 'c', id: message.id }]);
+    // Connects once with these clocks, and returns how often it asked for the time and how many messages are left.
+    const connect = async (device, server) => {
+      let asked = 0;
+      Date.now = () => device;
+      window.fetch = async (url, ...rest) => {
+        if (url !== '/version') return load(url, ...rest);
+        asked++;
+        if (!server) throw new Error('Offline');
+        return new Response('', { headers: { Date: new Date(server).toUTCString() } });
+      };
+      const sync = await new Promise(resolve => {
+        const sync = createChatSync({ store: chat.store, profile, onStatus: online => online && resolve(sync) });
+        sync.start();
+      });
+      await new Promise(resolve => setTimeout(resolve, 500));
+      sync.stop();
+      return [asked, (await chat.store.history('c')).length];
+    };
+    return [await connect(now + month, now), await connect(now, now + month), await connect(now + month, undefined),
+      await connect(now + month, now + month)];
+  }, page.code), [[1, 1], [1, 1], [1, 1], [1, 0]]);
+});
 
 test('two tabs share one connection without repeats', options, async () => {
   const { ana, ben, openAna } = await friends();

@@ -58,6 +58,8 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   log.setAttribute('role', 'log');
   log.setAttribute('aria-label', t('Chat messages'));
   log.tabIndex = 0;
+  const kept = make('p', 'Messages are kept on this device for 30 days.', log);
+  kept.className = 'conversation-kept';
   const options = make('details', '', dialog);
   make('summary', 'Translation', options);
   if (!globalThis.ChatLinguaAndroid) {
@@ -174,7 +176,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     anchor.after(incoming);
     active = undefined;
     dialog.close();
-    log.replaceChildren();
+    log.replaceChildren(kept);
     codeText.textContent = '';
     input.value = '';
     setMode();
@@ -408,6 +410,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       codeText.textContent = safetyValue || t('Available after exchanging messages.');
       older.hidden = history.length <= screen.limit;
       if (!older.hidden) history.shift();
+      kept.hidden = !older.hidden;
       const prevHeight = log.scrollHeight;
       const prevTop = log.scrollTop;
       const follow = prevHeight - prevTop - log.clientHeight < 35;
@@ -418,7 +421,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       }
       const byId = new Map(history.map(message => [message.id, message]));
       const next = new Map();
-      let cursor = log.firstChild;
+      let cursor = kept.nextSibling;
       for (const message of history) {
         const id = message.from + ':' + message.id;
         const quote = byId.get(message.replyTo);

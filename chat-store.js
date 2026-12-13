@@ -3,6 +3,8 @@ import { createIdentity } from './chat-crypto.js';
 import { openAndroidDatabase, openBrowserDatabase } from './chat-database.js';
 
 export const maxText = 4000;
+const day = 86_400_000;
+const keepDays = 30;
 const uuidPattern = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const localePattern = /^[a-z]{2}-[A-Z]{2}$/;
 const validText = text => typeof text === 'string' && text.trim() !== '' && text.length <= maxText;
@@ -162,7 +164,7 @@ export async function openChatStore() {
       if (!item) return;
       outbox.delete(item.seq);
       const message = await record(messages, item.chat, 'me', id);
-      if (message) messages.put({ ...message, state: 'failed' });
+      if (message) messages.put({ ...message, state: 'failed', saved: Date.now() });
     }),
 
     // Applies receipts from the server. Returns the chats that changed.
@@ -178,7 +180,8 @@ export async function openChatStore() {
         if (item && state === 'resend') outbox.put({ ...item, state: 'queued' });
         else if (item) outbox.delete(item.seq);
         if (!message || (arrived && rank.indexOf(state) <= rank.indexOf(message.state))) continue;
-        messages.put({ ...message, state: state === 'resend' ? 'queued' : state });
+        // The notice that it never arrived is new, however old the message is.
+        messages.put({ ...message, state: state === 'resend' ? 'queued' : state, ...state === 'expired' && { saved: Date.now() } });
         changed.add(to);
       }
       return [...changed];
@@ -191,10 +194,10 @@ export async function openChatStore() {
       await learn(contacts, messages, chat, [key]);
       const known = await record(messages, chat, 'them', id);
       if (!validPayload(payload)) {
-        if (!known) messages.add({ chat, from: 'them', id, at, kind: 'unreadable', unread: 1 });
+        if (!known) messages.add({ chat, from: 'them', id, at, saved: Date.now(), kind: 'unreadable', unread: 1 });
       } else if (payload.type === 'text') {
         const { text, locale, replyTo } = payload;
-        if (!known) messages.add({ chat, from: 'them', id, at, text, locale, ...replyTo && { replyTo }, unread: 1 });
+        if (!known) messages.add({ chat, from: 'them', id, at, saved: Date.now(), text, locale, ...replyTo && { replyTo }, unread: 1 });
       } else {
         const message = await record(messages, chat, 'them', payload.target);
         if (payload.type === 'edit') applyEdit(messages, message, payload); else applyDelete(messages, message);
@@ -217,6 +220,25 @@ export async function openChatStore() {
         delete message.readPending;
         messages.put(message);
       }
+    }),
+
+    // --- Cleaning up -------------------------------------------------------------------------------------------
+
+    // Deletes messages this device has had for 30 days. now is the server's time. Returns the chats that changed.
+    prune: now => transact(['contacts', 'messages', 'outbox'], 'readwrite', async (contacts, messages, outbox) => {
+      const oldest = now - keepDays * day;
+      const waiting = new Set((await outbox.all()).flatMap(({ id, payload }) => [id, payload.target]));
+      const changed = [];
+      for (const { code } of await contacts.all()) {
+        const old = (await messages.page(code, { before: { chat: code, at: oldest, from: '', id: '' }, limit: 1_000_000 }))
+          // A message can wait on the server for weeks, so its days count from when it got here. A time in the future
+          // comes from a clock that was wrong then.
+          .filter(({ at, saved }) => !(saved <= now + day) || Math.max(at, saved) < oldest)
+          .filter(({ from, id, unread, readPending }) => !unread && !readPending && !(from === 'me' && waiting.has(id)));
+        for (const { chat, from, id } of old) messages.delete([chat, from, id]);
+        if (old.length) changed.push(code);
+      }
+      return changed;
     }),
 
     // --- Reading -----------------------------------------------------------------------------------------------

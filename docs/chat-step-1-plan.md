@@ -1,6 +1,6 @@
 # Step 1 plan: chat that works without a call
 
-Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 and 4.2 are written and pass in Chrome and in the Android app on an emulator. Neither has been on a phone or deployed. Stage 5 is not started. Written 2026-12-12.
+Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 to 4.3 are written and pass in Chrome and in the Android app on an emulator. None of it has been on a phone or deployed. Stage 5 is not started. Written 2026-12-12.
 
 ## Goal
 
@@ -175,16 +175,18 @@ Before this, Back left the app even with a conversation open.
 
 ### 4.3 Delete local history after 30 days
 
-Runs when the app opens and once a day while it stays open. Simply deleting by sent date would go wrong in four ways, so:
+Status: written and tested on both stores. The rules are in `prune` in `chat-store.js`, and `cleanUp` in `chat-sync.js` runs it.
+
+Runs when the app connects, at most twice a day, and once a day while it stays connected. Simply deleting by sent date would go wrong in four ways, so:
 
 - **Count from when a message arrived on this device.** The server holds messages for up to 30 days. Counting from when it was sent, a message collected on day 29 would vanish the next day.
 - **Never delete unread messages**, messages still waiting to send, or ones whose read tick hasn't been passed on.
 - **An expired message gets its own 30 days** from when it expired. Otherwise "never arrived" and the deletion land on the same day and nobody sees the notice.
-- **Check the phone's clock** against the time in the server's replies. If they differ by more than a day, skip deleting. A phone set to the wrong year must not lose everything.
+- **Go by the server's clock,** from the time in its replies. If the phone's clock differs by more than a day, or the server can't be reached, delete nothing. A phone set to the wrong year must not lose everything.
 
-Translations and key-change notices go with the rest. Remembered keys stay, so an old key doesn't look new again. Replies to a deleted message already show "Original message unavailable". Add one line to the conversation: "Messages are kept on this device for 30 days."
+Translations and key-change notices go with the rest. Remembered keys stay, so an old key doesn't look new again. Replies to a deleted message already show "Original message unavailable". The conversation shows one line above the oldest message: "Messages are kept on this device for 30 days."
 
-- **Done when:** tests with a fake clock cover each rule on both stores. The first real deletion can't happen before 11 January 2027, so this has time to settle.
+- **Tested:** each rule with a fake clock on both stores. Deleting about 20,000 messages at once took 4 seconds on the emulator, but a normal day deletes far fewer. The first real deletion can't happen before 11 January 2027, so this has time to settle.
 
 ### 4.4 Ringing over the WebSocket
 

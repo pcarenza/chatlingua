@@ -8,6 +8,7 @@ const longestWait = 60_000;
 // How often to try again when a contact can't be messaged, for example because they haven't added me back.
 const blockedRetry = 5 * 60_000;
 const batch = 100;
+const day = 86_400_000;
 
 // profile is my contact code. onChange(code) runs when a chat changed, onStatus(online) when the connection does.
 export function createChatSync({ store, profile, onChange = () => {}, onStatus = () => {} }) {
@@ -42,6 +43,19 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     if (data.changed) onChange(data.changed);
     if (data.push) link?.push();
   };
+
+  // Once a day, deletes messages that are too old. It goes by the server's clock, and does nothing if this device's clock
+  // is far off, because the times saved with the messages would be wrong too.
+  let cleaned;
+  async function cleanUp() {
+    // Half a day, so reconnecting doesn't repeat it and the daily timer is never too early.
+    if (cleaned !== undefined && Math.abs(Date.now() - cleaned) < day / 2) return;
+    const response = await fetch('/version', { cache: 'no-store' });
+    const now = Date.parse(response.headers.get('Date'));
+    if (!response.ok || !(Math.abs(now - Date.now()) < day)) return;
+    for (const chat of await store.prune(now)) changed(chat);
+    cleaned = Date.now();
+  }
 
   // Runs one connection and resolves when it ends.
   async function connect() {
@@ -166,6 +180,12 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
         ready = true;
         report(true);
         link.push();
+        // Not urgent: if it fails, the next connection or the next day tries again.
+        const clean = () => {
+          cleanUp().catch(() => {});
+          later(clean, day);
+        };
+        clean();
       },
       async message({ id, from, device, key, body, at }) {
         let payload;
