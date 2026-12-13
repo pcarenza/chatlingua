@@ -48,6 +48,7 @@ async function connect(url) {
   const call = (method, params = {}) => new Promise((resolve, reject) => {
     waiting.set(++next, { resolve, reject });
     socket.send(JSON.stringify({ id: next, method, params }));
+    setTimeout(() => reject(new Error('No answer from the app: ' + JSON.stringify(params).slice(0, 200))), 60_000).unref();
   });
   await call('Runtime.enable');
   return {
@@ -70,8 +71,9 @@ async function screens(count) {
     const list = (await (await fetch('http://localhost:' + port + '/json')).json()).filter(({ url }) => url.startsWith(base));
     return list.length >= count && list;
   }, 'the page to load');
-  return Promise.all(pages.map(async ({ webSocketDebuggerUrl }) => {
+  return Promise.all(pages.map(async ({ webSocketDebuggerUrl, description }) => {
     const page = await connect(webSocketDebuggerUrl);
+    page.top = JSON.parse(description).screenY;
     await until(() => page.run(() => document.readyState === 'complete'), 'the page to finish');
     return page;
   }));
@@ -140,6 +142,45 @@ test('no saved message is lost when the app is stopped', options, async t => {
   assert.deepEqual(lost, []);
 });
 
+test('a message is saved before the tap on Send is over', options, async t => {
+  const { openChat } = await chatWithFriend();
+  const page = await openChat();
+  await sleep(1500);
+  for (let round = 0; round < 10; round++) {
+    assert.ok(await page.run(async text => {
+      const next = new MessageChannel();
+      const afterTap = new Promise(resolve => {
+        next.port1.onmessage = () => resolve(ChatLinguaAndroid.chatRead(JSON.stringify({ store: 'messages' })).includes(text));
+      });
+      document.querySelector('.conversation textarea').value = text;
+      next.port2.postMessage('');
+      document.querySelector('.conversation form').requestSubmit();
+      return afterTap;
+    }, 'Tap ' + round));
+    await sleep(300);
+  }
+  const times = await page.run(async () => {
+    const { openChatStore } = await import('/chat-store.js');
+    const measure = async () => {
+      const store = await openChatStore();
+      const times = [];
+      for (let i = 0; i < 100; i++) {
+        const started = performance.now();
+        await store.addText('t', { text: 'Time ' + i, locale: 'en-US' });
+        times.push(performance.now() - started);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      times.sort((a, b) => a - b);
+      return [times[50], times[94], times[99]].map(Math.round);
+    };
+    const android = await measure();
+    window.ChatLinguaAndroid = undefined;
+    return { android, browser: await measure() };
+  });
+  t.diagnostic('ms to save (middle, 95%, longest): Android ' + times.android + ', browser ' + times.browser);
+  await kill();
+});
+
 // Only for comparison: how apps before 0.1.7 kept chats.
 test('the browser database in the app, for comparison', { ...options, skip: options.skip || !process.env.CHATLINGUA_COMPARE && 'set CHATLINGUA_COMPARE' }, async t => {
   const { reported, lost } = await stopWhileSaving(20, page => page.run(async () => {
@@ -149,8 +190,8 @@ test('the browser database in the app, for comparison', { ...options, skip: opti
   t.diagnostic(reported + ' messages reported as saved, ' + lost.length + ' lost');
 });
 
-// Types in a conversation, taps Send and stops the app within about half a second, before or after it was saved.
-test('a message sent right before the app is stopped is kept', options, async t => {
+// Clears the app and returns a function that opens it with a contact's conversation on screen.
+async function chatWithFriend() {
   // Android's browser refuses the sign-in cookie without https, so the page gets a real contact list from here instead.
   const request = (path, cookie, body) => fetch(base + '/api/contacts' + path,
     { headers: { origin: base, ...cookie && { cookie } }, ...body && { method: 'POST', body: JSON.stringify(body) } });
@@ -179,7 +220,12 @@ test('a message sent right before the app is stopped is kept', options, async t 
     }), 'the conversation');
     return page;
   };
+  return { openChat, friendCode };
+}
 
+// Types in a conversation, taps Send and stops the app within about half a second, before or after it was saved.
+test('a message sent right before the app is stopped is kept', options, async t => {
+  const { openChat, friendCode } = await chatWithFriend();
   const results = [];
   for (let round = 0; round < 20; round++) {
     const page = await openChat();
@@ -214,7 +260,8 @@ test('a message sent right before the app is stopped is kept', options, async t 
     + count(r => r.tapped && !r.kept) + ' sent but lost, ' + count(r => r.shown && !r.kept) + ' shown but lost, '
     + count(r => r.kept && r.draft) + ' kept but also still in the draft, ' + count(r => !r.kept && r.draft) + ' only in the draft');
   assert.ok(count(r => r.tapped) > 5);
-  assert.equal(count(r => r.tapped && !r.kept), 0);
+  // Stopped during the save itself, a message that never appeared can still be lost. The next test keeps that moment short.
+  assert.equal(count(r => r.shown && !r.kept), 0);
 });
 
 test('moves a long history, and keeps the key', options, async t => {
@@ -317,3 +364,65 @@ test('a failed change saves nothing, and deleted text is overwritten', options, 
   assert.ok(!await holds());
   await kill();
 });
+
+for (const style of ['button', 'gesture']) {
+  test('Back closes the conversation, then leaves the app, and shrinks a call (' + style + ')', options, async () => {
+    const gestures = 'com.android.internal.systemui.navbar.gestural';
+    await shell('cmd', 'overlay', style === 'gesture' ? 'enable' : 'disable', gestures);
+    await shell('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1');
+    await sleep(4000);
+    const { openChat } = await chatWithFriend();
+    const page = await openChat();
+    await sleep(1500);
+    const opened = () => page.run(() => !!document.querySelector('.conversation').open);
+    const back = async () => {
+      // A swipe in from the edge of the screen, or the button.
+      await (style === 'gesture' ? shell('input', 'swipe', '2', '700', '600', '700', '150') : shell('input', 'keyevent', 'BACK'));
+      await sleep(1500);
+    };
+    const onScreen = async () => (await shell('dumpsys', 'activity', 'activities')).split('\n')
+      .some(line => line.includes('topResumedActivity') && line.includes(app));
+    const keyboard = async () => (await shell('dumpsys', 'input_method')).includes('mInputShown=true');
+
+    const { x, y } = await page.run(() => {
+      const box = document.querySelector('.conversation textarea').getBoundingClientRect();
+      return { x: (box.x + box.width / 2) * devicePixelRatio, y: (box.y + box.height / 2) * devicePixelRatio };
+    });
+    await shell('input', 'tap', Math.round(x), Math.round(y + page.top));
+    await until(keyboard, 'the keyboard', 40);
+    await sleep(1000);
+    await back();
+    assert.ok(!await keyboard(), 'the keyboard closed');
+    assert.ok(await opened(), 'only the keyboard closed');
+
+    await back();
+    assert.ok(!await opened(), 'the conversation closed');
+    assert.ok(await onScreen(), 'the app stays');
+    await back();
+    assert.ok(!await onScreen(), 'nothing is open, so Back leaves the app');
+
+    // Android hides an app that was opened from the home screen, but closes the screen if it was opened any other way,
+    // as here. That would end a call, so during a call it must stay.
+    const calling = await open();
+    await until(() => calling.run(() => typeof androidBack === 'function'), 'the page');
+    const here = () => calling.run(() => window.sameCall);
+    await calling.run(() => {
+      window.sameCall = true;
+      document.body.classList.add('in-call');
+    });
+    await sleep(1000);
+    await back();
+    assert.ok(!await onScreen(), 'Back leaves the app during a call');
+    assert.ok(await here(), 'a call that is not connected yet goes on in the background');
+
+    await open();
+    await calling.run(() => ChatLinguaAndroid.callStarted());
+    await sleep(1500);
+    await back();
+    assert.ok(await calling.run(() => document.body.classList.contains('android-pip')), 'a connected call is in a small window');
+    assert.ok(await here(), 'and goes on');
+    await calling.run(() => ChatLinguaAndroid.callEnded());
+    await kill();
+    if (style === 'gesture') await shell('cmd', 'overlay', 'disable', gestures);
+  });
+}

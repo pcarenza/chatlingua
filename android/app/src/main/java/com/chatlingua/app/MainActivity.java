@@ -25,6 +25,8 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import com.google.mlkit.nl.translate.Translation;
 import com.google.mlkit.nl.translate.Translator;
@@ -126,6 +128,7 @@ public final class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !request.isForMainFrame() || !trusted(request.getUrl());
             }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { handleBack(false); }
             @Override public void onPageFinished(WebView view, String url) {
                 pageLoaded = true;
                 dispatchCall();
@@ -623,6 +626,9 @@ public final class MainActivity extends Activity {
                 return info.versionName + " (" + info.getLongVersionCode() + ")";
             } catch (PackageManager.NameNotFoundException | RuntimeException e) { return ""; }
         }
+        @JavascriptInterface public void handleBack(boolean handled) {
+            runOnUiThread(() -> MainActivity.this.handleBack(handled));
+        }
         @JavascriptInterface public void callEnded() {
             runOnUiThread(() -> {
                 callActive = false;
@@ -685,6 +691,26 @@ public final class MainActivity extends Activity {
             .setAutoEnterEnabled(autoEnter)
             .setSeamlessResizeEnabled(false)
             .build();
+    }
+
+    // Registered only while the page has something to close or a call. Otherwise Back does what Android normally does.
+    private final OnBackInvokedCallback back = this::goBack;
+    private boolean backHandled;
+
+    private void handleBack(boolean handled) {
+        if (handled == backHandled || isDestroyed()) return;
+        backHandled = handled;
+        if (handled) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
+        else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(back);
+    }
+
+    private void goBack() {
+        web.evaluateJavascript("Boolean(globalThis.androidBack?.())", closed -> {
+            if (isDestroyed() || "true".equals(closed)) return;
+            // Like Home. Finishing the screen instead would end the call.
+            try { if (callActive && enterPictureInPictureMode(pipParams(true))) return; } catch (RuntimeException ignored) {}
+            moveTaskToBack(true);
+        });
     }
 
     @Override protected void onUserLeaveHint() {

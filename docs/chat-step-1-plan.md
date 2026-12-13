@@ -1,6 +1,6 @@
 # Step 1 plan: chat that works without a call
 
-Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 is written and passes in Chrome and in the Android app on an emulator. It has not been on a phone or deployed. Stage 5 is not started. Written 2026-12-12.
+Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 and 4.2 are written and pass in Chrome and in the Android app on an emulator. Neither has been on a phone or deployed. Stage 5 is not started. Written 2026-12-12.
 
 ## Goal
 
@@ -107,14 +107,18 @@ Two Android releases are recommended instead of one. 0.1.7 moves everyone's save
 
 ### 4.0 Find out where the lost message went
 
-**Result, 2026-12-12 (Android 14 emulator, WebView 113).** The old storage doesn't lose finished messages: 1,343 were reported as saved and none were gone after 20 kills. The gap is between the tap on Send and the end of the save.
+**Still not explained.** Tests on an Android 14 emulator with WebView 113, 2026-12-12:
 
-| Killed moments after tapping Send | Sent | Appeared in time | Lost |
-|---|---|---|---|
-| Live version, `9c374c22b5dd1117` | 12 | 8 | 1 |
-| SQLite | 15 | 15 | 0 |
+| Test | Old storage | SQLite |
+|---|---|---|
+| Messages reported as saved that were gone after 20 kills | 0 of 1,343 | 0 of 1,540 |
+| Killed moments after tapping Send, and lost | 1 of 12 | 1 of 26 |
+| Of those, had already appeared in the chat | 0 | 0 |
+| Time to save: middle, longest | 4 ms, 22 ms | 11 ms, 27 ms |
 
-The lost message wasn't in the draft either, because the browser writes drafts to disk a little later. This is the likely cause of Peter's lost message, but only if it had not appeared before the swipe.
+A message is lost only if the app stops during the save itself. That moment is very short in both, much shorter than it takes to swipe an app away. So it doesn't explain the lost message, and SQLite didn't measurably lower that risk. An earlier version of this section, and the message of commit `5ace186`, said it did.
+
+What SQLite does change is that saving no longer depends on the phone's WebView version. Phones have a much newer one than the emulator. Whether that matters is not known. The next clue is whether the message had appeared before the swipe, and then a repeat on the phone.
 
 What was known before the test: earlier notes say Android stopped the app before the browser database had written the message to disk. The evidence so far points the other way:
 
@@ -125,11 +129,11 @@ Repeat it on the phone, with the current app, and write down three things: did t
 
 | Result | Meaning |
 |---|---|
-| It never appeared | The app was stopped before saving. Saving in 4.1 happens during the tap on Send, which closes the gap |
+| It never appeared | The app was stopped before saving, or the tap on Send didn't register |
 | It appeared, then vanished | WebView lost a finished write. **Received messages are at risk too:** the server deletes its copy once the app says it is saved, so a lost one can't be fetched again |
 | It is on the other phone but not this one | Same as above. The message was saved and sent, then lost here |
 
-4.1 covers all three, so it goes ahead either way. The answer decides how urgent it is and what the final test must prove.
+The answer decides what to look at next.
 
 ### 4.1 Save messages in native SQLite
 
@@ -159,11 +163,13 @@ Status: written. All tests in `test/android.test.js` pass on the emulator. Still
 
 ### 4.2 Back button
 
-Today the app has no Back handling, so Back leaves the app even with a conversation open.
+Status: written and tested on the emulator with the Back key and the Back gesture. The order is in `backAction` in `app.js`.
+
+Before this, Back left the app even with a conversation open.
 
 - Back closes one thing at a time: the keyboard (Android does this), then an open dialog, then the conversation, then an open panel in a call. With nothing open it leaves the app as it does now. Drafts are kept.
 - In a call with nothing open, Back shrinks the call to the small floating window, like Home does.
-- Back never declines or hangs up a call.
+- Back never declines or hangs up a call. Android closes the screen on Back if the app was opened from a link or a notification, which would have ended a call, so during a call the app hides itself instead.
 - **How:** the page tells Android whether there is something to close, and Android calls the page when Back is pressed. Use `OnBackInvokedCallback` with `enableOnBackInvokedCallback`, because [`onBackPressed` is deprecated](https://developer.android.com/reference/android/app/Activity#onBackPressed()). Register it only while something is open.
 - **Done when:** each step works with both the Back gesture and the three-button bar, and a ringing call is still ringing after Back closes the conversation.
 

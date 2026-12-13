@@ -533,6 +533,54 @@ test('phone chat toggle, incoming call controls and draft restoration', { ...opt
   assert.equal(await phone.run(() => document.querySelector('.conversation textarea').value), 'Unsent draft');
 });
 
+test('Back on Android closes one thing at a time and leaves calls alone', options, async () => {
+  const open = await browser.person();
+  const friend = await openTab(await browser.person());
+  const setup = await openTab(open);
+  await setup.save(friend.code);
+  await setup.close();
+  const page = await open(base, { init: () => {
+    localStorage.setItem('chatlingua.savedChat', '1');
+    window.handled = [];
+    window.ChatLinguaAndroid = { handleBack: value => handled.push(value) };
+  } });
+  await until(() => page.run(() => !!document.querySelector('.conversation-open')), 'the contact');
+  assert.deepEqual(await page.run(() => [handled, androidBack()]), [[], false], 'Android keeps Back while nothing is open');
+
+  assert.deepEqual(await page.run(async () => {
+    const opened = () => [...document.querySelectorAll('dialog[open]')].map(({ className }) => className);
+    document.querySelector('.conversation-open').click();
+    const input = document.querySelector('.conversation textarea');
+    input.value = 'Not sent';
+    const before = opened();
+    const closed = androidBack();
+    const after = opened();
+    document.querySelector('.conversation-open').click();
+    const draft = input.value;
+    await new Promise(resolve => setTimeout(resolve));
+    const whileOpen = handled.at(-1);
+    androidBack();
+    await new Promise(resolve => setTimeout(resolve));
+    return [before, closed, after, draft, whileOpen, handled.at(-1)];
+  }), [['conversation'], true, [], 'Not sent', true, false]);
+
+  // In a call: settings, then effects, then stickers, then the chat, and then nothing that ends the call.
+  assert.deepEqual(await page.run(async () => {
+    const get = id => document.getElementById(id);
+    document.body.classList.add('in-call');
+    for (const id of ['chat-toggle', 'effects', 'sticker-toggle', 'settings']) {
+      get(id).disabled = false;
+      get(id).click();
+    }
+    const state = () => [document.body.classList.contains('settings-open'), !get('effects-panel').hidden, !get('sticker-picker').hidden,
+      !get('chat-panel').hidden].map(Number).join('');
+    const steps = [state()];
+    while (androidBack()) steps.push(state());
+    await new Promise(resolve => setTimeout(resolve));
+    return [steps, handled.at(-1), document.body.classList.contains('in-call')];
+  }), [['1111', '0111', '0011', '0001', '0000'], true, true]);
+});
+
 test('unsent conversation draft persists across tab reload and clears after send', options, async () => {
   const openAna = await browser.person();
   const ben = await openTab(await browser.person());

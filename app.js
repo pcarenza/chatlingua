@@ -3359,6 +3359,36 @@ get('app-update-later').addEventListener('click', () => {
 checkAppUpdate();
 setInterval(checkAppUpdate, 3_600_000);
 globalThis.androidPictureInPicture = active => document.body.classList.toggle('android-pip', Boolean(active));
+
+// Android's Back button closes one thing at a time, the topmost first. It never declines or ends a call.
+function backAction() {
+  const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (dialog) return () => dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+  if (document.body.classList.contains('settings-open')) return () => openSettings(false);
+  if (!effectsPanel.hidden) return () => openEffects(false);
+  if (stickerPickerOpen()) return () => closeStickerPicker();
+  if (!ui['chat-panel'].hidden) return selectedChat ? () => selectChat(undefined) : () => openChat(false);
+}
+// Returns whether something was closed. If not, the app shrinks a call or goes to the background.
+globalThis.androidBack = () => {
+  const close = backAction();
+  close?.();
+  return Boolean(close);
+};
+if (android?.handleBack) {
+  // Without a call or anything open, Back stays with Android.
+  let handled = false;
+  const update = () => {
+    const now = Boolean(backAction()) || document.body.classList.contains('in-call');
+    if (now !== handled) android.handleBack(handled = now);
+  };
+  const observer = new MutationObserver(update);
+  observer.observe(document.body, { attributeFilter: ['class'] });
+  for (const layer of [effectsPanel, stickerUi.picker, ui['chat-panel'], ...document.querySelectorAll('dialog')]) {
+    observer.observe(layer, { attributeFilter: ['hidden', 'open'] });
+  }
+  update();
+}
 const idle = () => !call && !ui.start.disabled && !document.hidden && get('incoming-call').hidden
   && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input, textarea, select');
 async function updateWhenIdle() {
