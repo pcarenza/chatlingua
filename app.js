@@ -319,6 +319,7 @@ globalThis.chatlinguaCallAction = (action, room) => {
     // The contact list may not have loaded yet (cold start); apply it once the ring shows up.
     const pending = pendingCallAction = { action, room };
     if (action === 'answer' && !call && !ui.start.disabled) {
+      diag('call', 'answered, finding it');
       showConnecting();
       findRing(pending);
     } else setTimeout(() => { if (pendingCallAction === pending) pendingCallAction = undefined; }, 15_000);
@@ -651,8 +652,26 @@ function retryableSignal(error) {
   return error instanceof TypeError || [429, 502, 503, 504].includes(error.status);
 }
 
+// Notes how the call is connected, without any addresses: host is direct, relay goes through a server.
+async function logRoute(peer) {
+  try {
+    const stats = new Map([...await peer.getStats()]);
+    const pair = stats.get([...stats.values()].find(({ type }) => type === 'transport')?.selectedCandidatePairId);
+    if (pair) diag('call', 'route ' + stats.get(pair.localCandidateId)?.candidateType + ' to ' + stats.get(pair.remoteCandidateId)?.candidateType
+      + ', round trip ' + Math.round(pair.currentRoundTripTime * 1000) + ' ms');
+  } catch { /* only for diagnostics */ }
+}
+
+// The offer or answer with the addresses found so far, which saves sending those separately. Right after
+// setLocalDescription, the ones looked up in advance are a moment away.
+async function description(peer) {
+  await new Promise(resolve => setTimeout(resolve, 20));
+  return peer.localDescription;
+}
+
 function signal(session, type, payload) {
   const send = async () => {
+    if (typeof payload === 'function') payload = await payload();
     for (let attempt = 0; call === session; attempt++) {
       try {
         return await request('/' + session.id + '/signals', {
@@ -664,8 +683,10 @@ function signal(session, type, payload) {
       }
     }
   };
+  // Offers, answers and camera changes go in order. A phone can have dozens of network addresses (candidates), and one at
+  // a time the last ones would take seconds, so they only wait for what came before them, not for each other.
   const pending = session.outbound.then(send);
-  session.outbound = pending.catch(() => {});
+  if (type !== 'candidate') session.outbound = pending.catch(() => {});
   return pending;
 }
 
@@ -1958,12 +1979,13 @@ async function applySignal(session, { type, payload }) {
     else session.candidates.push(payload);
   }
   if (type === 'offer' || type === 'answer') {
+    diag('call', 'received ' + type);
     if (peer.remoteDescription?.type === payload.type && peer.remoteDescription.sdp === payload.sdp) return;
     await peer.setRemoteDescription(payload);
     for (const candidate of session.candidates.splice(0)) await peer.addIceCandidate(candidate);
     if (type === 'offer') {
       await peer.setLocalDescription(await peer.createAnswer());
-      await signal(session, 'answer', peer.localDescription);
+      await signal(session, 'answer', () => description(peer));
     }
   }
   if (type === 'media') {
@@ -1986,7 +2008,7 @@ function reconnect(session) {
     diag('reconnect');
     try {
       await session.peer.setLocalDescription(await session.peer.createOffer({ iceRestart: true }));
-      await signal(session, 'offer', session.peer.localDescription);
+      await signal(session, 'offer', () => description(session.peer));
     } catch (error) {
       diag('reconnect-error', String(error.message).slice(0, 60));
     }
@@ -2009,6 +2031,7 @@ async function poll(session) {
     }
     if (result.paired && !session.paired) {
       session.paired = true;
+      diag('call', 'both here');
       session.hurryUntil = Date.now() + 15_000;
       showInviteQr(false);
       status(t('Connecting'));
@@ -2017,7 +2040,7 @@ async function poll(session) {
       if (session.role === 'host') {
         connectChannel(session, session.peer.createDataChannel('captions'));
         await session.peer.setLocalDescription(await session.peer.createOffer());
-        await signal(session, 'offer', session.peer.localDescription);
+        await signal(session, 'offer', () => description(session.peer));
       }
       signal(session, 'media', { camera: session.stream.getVideoTracks()[0].enabled }).catch(() => {});
     }
@@ -2108,17 +2131,20 @@ async function start({ contact, incoming } = {}) {
   ui.start.disabled = true;
   get('interface-language').disabled = true;
   if (contactState) renderContacts(contactState);
+  diag('call', contact ? 'calling' : incoming ? 'answering' : inviteId ? 'joining' : 'new room');
   if (contact || incoming) showConnecting(contact);
   status(t('Requesting camera and microphone'));
   let stream;
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error(t('Camera and microphone require HTTPS or localhost.'));
     stream = await navigator.mediaDevices.getUserMedia({ ...mediaConstraints('video'), ...mediaConstraints('audio') });
+    diag('call', 'camera ready');
     refreshDevices();
     const info = incoming
       ? await contactsRequest('/accept', { room: incoming.room })
       : await request(!contact && inviteId ? '/' + encodeURIComponent(inviteId) + '/join' : '', { method: 'POST' });
     const session = { ...info, stream, candidates: [], cursor: 0, outbound: Promise.resolve(), pendingChat: new Map(), remoteCamera: true };
+    diag('call', 'room ready');
     session.contact = contact;
     session.incoming = incoming;
     applyContactLanguages(contact?.code || incoming?.code);
@@ -2127,7 +2153,11 @@ async function start({ contact, incoming } = {}) {
     call = session;
     setInCall(true);
     if (contact) await contactsRequest('/ring', { code: contact.code, room: session.id, hostToken: session.token });
-    const peer = session.peer = new RTCPeerConnection({ iceServers: info.iceServers });
+    const peer = session.peer = new RTCPeerConnection({
+      iceServers: info.iceServers,
+      // One connection for sound, video and chat instead of three, and look for addresses before the other side is there.
+      bundlePolicy: 'max-bundle', iceCandidatePoolSize: 1,
+    });
     if (filterPref.id !== 'none' && session.camera) {
       try {
         session.pipeline = makePipeline(session.camera);
@@ -2155,6 +2185,7 @@ async function start({ contact, incoming } = {}) {
         status(t('Reconnecting'));
       }
       if (peer.connectionState === 'connected') {
+        logRoute(peer);
         // Keeps the call running (and offers picture-in-picture) when the Android app goes to the background.
         if (!session.wasConnected) android?.callStarted?.();
         session.wasConnected = true;

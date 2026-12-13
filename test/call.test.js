@@ -20,13 +20,13 @@ const record = () => {
     if (document.querySelector('#incoming-call')?.hidden === false) window.rang = true;
   }, 20);
 };
-async function until(check, what) {
+async function until(check, what, explain) {
   for (let i = 0; i < 150; i++) {
     const value = await check();
     if (value) return value;
     await sleep(100);
   }
-  assert.fail('Timed out: ' + what);
+  assert.fail('Timed out: ' + what + (explain ? '\n' + await explain() : ''));
 }
 const post = async (path, body) => (await fetch('/api/contacts' + path, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -60,7 +60,8 @@ test('a call answered from its notification shows that it is connecting, and con
   await waiting.close();
   const started = Date.now();
   const answerer = await openBen(base + '/?answer=' + room, { init: record });
-  await until(async () => await statusOf(answerer) === 'In call' && await statusOf(caller) === 'In call', 'the call to connect');
+  await until(async () => await statusOf(answerer) === 'In call' && await statusOf(caller) === 'In call', 'the call to connect',
+    async () => JSON.stringify(await Promise.all([caller, answerer].map(page => page.run(() => [window.screens, document.querySelector('#status').textContent])))));
   t.diagnostic('connected ' + (Date.now() - started) + ' ms after opening the page');
   const shown = await screensOf(answerer);
   assert.equal(shown[0], 'Connecting…');
