@@ -436,3 +436,16 @@ for (const style of ['button', 'gesture']) {
     if (style === 'gesture') await shell('cmd', 'overlay', 'disable', gestures);
   });
 }
+
+test('a call answered while the app is closed opens on the call', options, async () => {
+  await reset();
+  await kill().catch(() => {});
+  await shell('am', 'start', '-n', app + '/com.chatlingua.app.MainActivity', '--es', 'action', 'answer', '--es', 'room', 'a'.repeat(36));
+  const [page] = await screens(1);
+  const shown = () => page.run(() => document.body.classList.contains('in-call') ? document.querySelector('#stage-title').textContent : '');
+  await until(async () => await shown() === 'Connecting…', 'the call screen');
+  // Nobody is calling, so it has to go back to the start screen.
+  await until(async () => await shown() === '', 'the start screen');
+  assert.equal(await page.run(() => document.querySelector('#status').textContent), 'Call ended');
+  await kill();
+});

@@ -192,7 +192,13 @@ public final class MainActivity extends Activity {
         FcmToken.fetch(this, token -> runOnUiThread(() -> sendToken(token)));
         Uri link = getIntent().getData();
         handleCallIntent(getIntent());
-        web.loadUrl(trusted(link) ? link.toString() : ORIGIN + "/");
+        String page = trusted(link) ? link.toString() : ORIGIN + "/";
+        // Answered while the app was closed: the page can start on it right away instead of after it has fully loaded.
+        if (pendingCall != null && pendingCall[0].equals("answer") && pendingCall[1].matches("[a-f0-9]{36}")) {
+            page = ORIGIN + "/?answer=" + pendingCall[1];
+            pendingCall = null;
+        }
+        web.loadUrl(page);
     }
 
     @Override protected void onNewIntent(Intent intent) {

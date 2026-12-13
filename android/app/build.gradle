@@ -35,8 +35,8 @@ android {
         }
         minSdk 33
         targetSdk 34
-        versionCode cloudflareBuild ? 8 : 3
-        versionName cloudflareBuild ? '0.1.7' : '0.1.2'
+        versionCode cloudflareBuild ? 9 : 3
+        versionName cloudflareBuild ? '0.1.8' : '0.1.2'
     }
 }
 dependencies {

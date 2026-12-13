@@ -1,6 +1,6 @@
 # Step 1 plan: chat that works without a call
 
-Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 to 4.3 are written and pass in Chrome and in the Android app on an emulator. None of it has been on a phone or deployed. Stage 5 is not started. Written 2026-12-12.
+Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 to 4.3 are deployed (build `d1842ecce9252fab`, 2026-12-12) and in Android 0.1.7. Android 0.1.8 adds faster answering, so message notifications move to 0.1.9. The phone check after the deployment is still to do. Stage 5 is not started. Written 2026-12-12.
 
 ## Goal
 
@@ -68,7 +68,7 @@ The full design is in [4.5](#45-message-notifications).
 
 - `sw.js`, `fcm.js` and `ChatLinguaMessagingService.java` only understand calls today. All three need a message type.
 - FCM messages currently expire after 45 seconds, which is right for ringing but would lose chat notifications. Chat needs a longer lifetime.
-- This needs a new Android app, 0.1.8. Older apps can still use chat while open but won't get message notifications.
+- This needs a new Android app, 0.1.9. Older apps can still use chat while open but won't get message notifications.
 
 ## Problems to fix along the way
 
@@ -85,7 +85,7 @@ Each stage can be tested alone. Chat stays behind a hidden setting until stage 5
 | 1. Delivery | `messages.js`, WebSocket, limits, cookie renewal | Automated tests pass for offline delivery, retries, duplicates, expiry and non-contacts | 1 session |
 | 2. Encryption and history | `chat-crypto.js`, `chat-store.js`, `chat-sync.js` | Messages survive a reload, altered messages are rejected, and the server database holds no readable text | 1 session |
 | 3. Conversation screen | `conversations.js`, Message button, unread counts, ticks, translation, four languages | Two browser profiles can chat with one of them offline | 1–2 sessions |
-| 4. Safe storage and notifications | Native SQLite, Back button, 30-day history, ringing over the WebSocket, push changes, Android 0.1.7 and 0.1.8. See the stage 4 plan | No message is lost when the app is swiped away, a closed phone is notified, and tapping opens the right chat | 3–4 sessions |
+| 4. Safe storage and notifications | Native SQLite, Back button, 30-day history, ringing over the WebSocket, push changes, Android 0.1.7 and 0.1.9. See the stage 4 plan | No message is lost when the app is swiped away, a closed phone is notified, and tapping opens the right chat | 3–4 sessions |
 | 5. Real use | Two-phone test, fixes, turn it on | A few days of use with no lost or repeated messages | 1 session |
 
 Afterwards, calls with a saved contact can use the same conversation, so call chat is kept too.
@@ -101,7 +101,7 @@ Written 2026-12-12, after stage 3 passed the two-phone test on build `9c374c22b5
 | 4.2 | Back button | Yes | Android 0.1.7 |
 | 4.3 | Delete local history after 30 days | No | Website, with 0.1.7 |
 | 4.4 | Ringing over the WebSocket | No | Website, after 0.1.7 has settled |
-| 4.5 | Message notifications | Yes | Android 0.1.8 |
+| 4.5 | Message notifications | Yes | Android 0.1.9 |
 
 Two Android releases are recommended instead of one. 0.1.7 moves everyone's saved messages to a new place, so it should run for a few days before notifications are added on top.
 
@@ -221,7 +221,7 @@ An open app now asks for incoming calls every 20 seconds (4,320 requests a day).
 
 ### Decisions (approved by Peter, 2026-12-12)
 
-1. **Two Android releases,** 0.1.7 for storage, Back and 30-day history, then 0.1.8 for notifications. Recommended.
+1. **Two Android releases,** 0.1.7 for storage, Back and 30-day history, then 0.1.9 for notifications. Recommended.
 2. **Mark edits and deletes as quiet,** so they don't notify. The server learns that a message is an edit or a delete. Recommended.
 3. **Count the 30 days from when a message arrived on the device,** and never delete unread ones. Recommended.
 4. **Install the Android emulator on this PC** for the storage tests. It is a large download from Google. Recommended, because testing on a real phone could delete its chats.

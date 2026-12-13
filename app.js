@@ -277,8 +277,10 @@ function contactStatus(message) {
 
 function showIncoming() {
   incomingCall = !call && !ui.start.disabled ? contactState?.incoming[0] : undefined;
-  get('incoming-call').hidden = !incomingCall;
-  if (incomingCall) {
+  // Already answered from the notification, so it must not ring again.
+  const answering = Boolean(incomingCall) && pendingCallAction?.action === 'answer' && pendingCallAction.room === incomingCall.room;
+  get('incoming-call').hidden = !incomingCall || answering;
+  if (incomingCall && !answering) {
     get('incoming-label').textContent = t('Incoming call from {name}', { name: incomingCall.label });
     ringer.start(incomingCall);
   } else {
@@ -315,10 +317,37 @@ globalThis.chatlinguaCallAction = (action, room) => {
     else if (action === 'decline') declineIncoming();
   } else if (typeof room === 'string') {
     // The contact list may not have loaded yet (cold start); apply it once the ring shows up.
-    pendingCallAction = { action, room };
-    setTimeout(() => { if (pendingCallAction?.room === room) pendingCallAction = undefined; }, 15_000);
+    const pending = pendingCallAction = { action, room };
+    if (action === 'answer' && !call && !ui.start.disabled) {
+      showConnecting();
+      findRing(pending);
+    } else setTimeout(() => { if (pendingCallAction === pending) pendingCallAction = undefined; }, 15_000);
   }
 };
+
+// Shows the call screen before there is a call, so answering or calling never looks as if nothing happened.
+function showConnecting(contact) {
+  setInCall(true);
+  ui.start.hidden = get('join-link').hidden = true;
+  ui['stage-title'].textContent = contact ? t('Calling {name}', { name: contact.label }) : t('Connecting…');
+  ui['stage-description'].textContent = contact ? t('Waiting for your contact to accept.') : t('Establishing the video call.');
+}
+
+// Loads the contact list until it has the answered call; showIncoming then answers it. Gives up if the call is gone.
+async function findRing(pending) {
+  const giveUp = Date.now() + 15_000;
+  for (let missing = 0; missing < 3 && Date.now() < giveUp;) {
+    if (await refreshContacts()) missing++;
+    if (pendingCallAction !== pending) return;
+    await new Promise(resolve => setTimeout(resolve, 700));
+    if (pendingCallAction !== pending) return;
+  }
+  pendingCallAction = undefined;
+  if (call || ui.start.disabled) return;
+  setInCall(false);
+  lobby();
+  status(t('Call ended'));
+}
 
 const pushSupported = !android && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 
@@ -451,11 +480,13 @@ function renderContacts(state) {
   }
 }
 
+// Returns true if the list was loaded.
 async function refreshContacts() {
   if (refreshingContacts) return;
   refreshingContacts = true;
   try {
     renderContacts(await contactsRequest(''));
+    return true;
   } catch (error) {
     if (error.status !== 401) contactStatus(t('Could not refresh contacts. Retrying when the app is open.'));
   } finally {
@@ -1978,6 +2009,7 @@ async function poll(session) {
     }
     if (result.paired && !session.paired) {
       session.paired = true;
+      session.hurryUntil = Date.now() + 15_000;
       showInviteQr(false);
       status(t('Connecting'));
       ui['stage-title'].textContent = t('Connecting…');
@@ -2016,7 +2048,9 @@ async function poll(session) {
       return leave(t('The call server could not reconnect.'), 'error');
     }
   }
-  if (call === session) session.pollTimer = setTimeout(() => poll(session), 950);
+  // Connecting takes a few messages back and forth, so check more often until it is done.
+  const hurry = !session.wasConnected && Date.now() < session.hurryUntil;
+  if (call === session) session.pollTimer = setTimeout(() => poll(session), hurry ? 250 : 950);
 }
 
 function leave(message, state = 'idle') {
@@ -2074,6 +2108,7 @@ async function start({ contact, incoming } = {}) {
   ui.start.disabled = true;
   get('interface-language').disabled = true;
   if (contactState) renderContacts(contactState);
+  if (contact || incoming) showConnecting(contact);
   status(t('Requesting camera and microphone'));
   let stream;
   try {
@@ -2152,6 +2187,10 @@ async function start({ contact, incoming } = {}) {
     if (call) leave(message, 'error');
     else {
       stream?.getTracks().forEach(track => track.stop());
+      if (contact || incoming) {
+        setInCall(false);
+        lobby();
+      }
       if (error.status === 410 || error.status === 404) {
         inviteId = null;
         history.replaceState(null, '', location.pathname);
@@ -3389,7 +3428,7 @@ if (android?.handleBack) {
   }
   update();
 }
-const idle = () => !call && !ui.start.disabled && !document.hidden && get('incoming-call').hidden
+const idle = () => !call && !pendingCallAction && !ui.start.disabled && !document.hidden && get('incoming-call').hidden
   && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input, textarea, select');
 async function updateWhenIdle() {
   if (buildVersion === 'dev' || !idle()) return;
