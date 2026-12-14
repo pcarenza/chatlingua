@@ -1,7 +1,7 @@
 import { createConversations } from './conversations.js';
 import { addSticker, clearStickers, countStickers, showStickers, stickerMaxBytes, validWebp } from './stickers.js';
 import { browserTranslator, serverTranslator, translateText } from './translation.js';
-import { androidRecognition, androidStickerImport, androidTranslator, androidVoice } from './android-bridge.js';
+import { androidRecognition, speechRestart, androidStickerImport, androidTranslator, androidVoice } from './android-bridge.js';
 import { localizeInterface } from './i18n.js';
 import { mediaFormat, mediaLabel, mediaTypes } from './media.js';
 import { createRinger } from './ringer.js';
@@ -2399,9 +2399,7 @@ function speechRecovered(current) {
 // Android ends a recognition session after 5 minutes, even mid-sentence, so start a new one early.
 const sessionExpiring = current => Date.now() - current.listenStarted > 200_000;
 
-// Android's recognizer can go silent without reporting an error. If there was sound, then about
-// 10 seconds of quiet, and still no text for 40 seconds, restart it. Called every 5 seconds;
-// waiting for quiet means a restart doesn't cut off someone who is talking.
+// Restarts Android's recognizer when it has gone silent or is about to expire. Called every 5 seconds.
 function restartIfStalled(current, peak) {
   if (!current.listening) {
     current.heardSound = false;
@@ -2411,10 +2409,12 @@ function restartIfStalled(current, peak) {
   current.lastHeard ||= Date.now();
   current.quietChecks = peak < 0.03 ? (current.quietChecks || 0) + 1 : 0;
   if (peak > 0.05 && !voiceIsSpeaking()) current.heardSound = true;
-  if (current.quietChecks < 2) return;
-  const expiring = sessionExpiring(current);
-  if (!expiring && (!current.heardSound || Date.now() - current.lastHeard < 40_000)) return;
-  diag(expiring ? 'recognition-renewed' : 'recognition-stalled');
+  const reason = speechRestart({
+    heardSound: current.heardSound, quietChecks: current.quietChecks,
+    sinceText: Date.now() - current.lastHeard, expiring: sessionExpiring(current),
+  });
+  if (!reason) return;
+  diag('recognition-' + reason);
   current.heardSound = false;
   current.quietChecks = 0;
   current.lastHeard = Date.now();

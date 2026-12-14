@@ -64,6 +64,16 @@ export function createSpeechGain() {
   };
 }
 
+// Decides every 5 seconds whether to restart Android's recognizer, which can go silent without an error.
+// quietChecks counts checks in a row with almost no sound; sinceText is the time since the last recognized text.
+// A pause is the best moment, because a restart then cuts nobody off. A noisy room may never have one,
+// so after 45 seconds of sound without any text, restart anyway.
+export function speechRestart({ heardSound, quietChecks, sinceText, expiring }) {
+  if (expiring && quietChecks >= 2) return 'renewed';
+  if (heardSound && (sinceText >= 45_000 || (sinceText >= 30_000 && quietChecks >= 1))) return 'stalled';
+  return '';
+}
+
 export function androidRecognition(stream, locale, callbacks) {
   const context = new AudioContext({ sampleRate: 16000 });
   let input = context.createMediaStreamSource(stream);
