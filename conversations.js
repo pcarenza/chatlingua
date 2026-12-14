@@ -17,7 +17,7 @@ const delivery = {
 const onlineSetting = 'chatlingua.savedChatOnlineTranslation';
 
 export function createConversations({ t, interfaceLocale, sourceLocale, targetLocale, showOriginal, canCall, callContact,
-  onConnection = () => {}, onCalls = () => {} }) {
+  onConnection = () => {}, onCalls = () => {}, clearNotification = () => {} }) {
   try {
     if (localStorage.getItem('chatlingua.savedChat') !== '1') return;
   } catch { return; }
@@ -100,6 +100,8 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   error.hidden = true;
 
   let profile, store, sync, active, online, ready;
+  // A chat to open once its contact is known and no call is in the way.
+  let wanted;
   let contacts = new Map();
   let counts = {};
   let unreadVersion = 0;
@@ -440,7 +442,9 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       if (loadingOlder) log.scrollTop = prevTop + log.scrollHeight - prevHeight;
       else if (follow || screen.scrollToEnd) log.scrollTop = log.scrollHeight;
       screen.scrollToEnd = false;
-      if (!document.hidden && history.some(message => message.unread)) await sync.markRead(code);
+      if (document.hidden) return;
+      clearNotification(code);
+      if (history.some(message => message.unread)) await sync.markRead(code);
     } catch {
       if (active === screen) showError('Could not load the conversation.');
     }
@@ -448,6 +452,35 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refresh();
   });
+
+  function show(contact) {
+    if (!ready) initialize();
+    const draft = drafts.get(contact.code) || loadDraft(contact.code);
+    drafts.set(contact.code, draft);
+    active = { draft, contact, limit: 50, rows: new Map(), version: 0,
+      download: new AbortController(), attempts: new Set(), translators: new Map(), queue: Promise.resolve() };
+    title.textContent = contact.label;
+    status.textContent = '';
+    older.hidden = true;
+    safety.open = options.open = false;
+    send.disabled = input.readOnly = !!draft.sending;
+    showError();
+    dialog.prepend(incoming);
+    viewport.content = defaultViewport + ', interactive-widget=resizes-content';
+    dialog.showModal();
+    setMode(draft?.mode, draft?.message, false);
+    input.value = draft?.text || '';
+    input.focus();
+    refresh();
+  }
+  function showWanted() {
+    const contact = contacts.get(wanted);
+    if (!contact || !canCall()) return;
+    wanted = undefined;
+    if (active?.contact.code === contact.code) return refresh();
+    close();
+    show(contact);
+  }
 
   function initialize() {
     const owner = profile;
@@ -470,8 +503,14 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
 
   return {
     close,
+    // Opens the chat with this contact, for example from a notification.
+    open(code) {
+      wanted = code;
+      showWanted();
+    },
     setContacts(state) {
       contacts = new Map(state.contacts.map(contact => [contact.code, contact]));
+      if (!contacts.has(wanted)) wanted = undefined;
       for (const code of buttons.keys()) if (!contacts.has(code)) buttons.delete(code);
       if (active) {
         const updated = contacts.get(active.contact.code);
@@ -484,7 +523,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       }
       dial.disabled = !canCall();
       if (active) title.textContent = active.contact.label;
-      if (profile === state.code) return;
+      if (profile === state.code) return showWanted();
       close();
       sync?.stop();
       store?.close();
@@ -496,29 +535,12 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       drafts.clear();
       profile = state.code;
       initialize();
+      showWanted();
     },
     contactButton(contact) {
       const node = button('Message', null, () => {
         const current = contacts.get(contact.code);
-        if (!current) return;
-        if (!ready) initialize();
-        const draft = drafts.get(current.code) || loadDraft(current.code);
-        drafts.set(current.code, draft);
-        active = { draft, contact: current, limit: 50, rows: new Map(), version: 0,
-          download: new AbortController(), attempts: new Set(), translators: new Map(), queue: Promise.resolve() };
-        title.textContent = current.label;
-        status.textContent = '';
-        older.hidden = true;
-        safety.open = options.open = false;
-        send.disabled = input.readOnly = !!draft.sending;
-        showError();
-        dialog.prepend(incoming);
-        viewport.content = defaultViewport + ', interactive-widget=resizes-content';
-        dialog.showModal();
-        setMode(draft?.mode, draft?.message, false);
-        input.value = draft?.text || '';
-        input.focus();
-        refresh();
+        if (current) show(current);
       });
       node.className = 'conversation-open';
       buttons.set(contact.code, node);

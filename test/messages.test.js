@@ -28,7 +28,7 @@ class FakeSocket {
   }
 }
 
-let db, service, contacts, sockets, alarm, waits, rooms;
+let db, service, contacts, sockets, alarm, waits, rooms, env;
 
 function startService() {
   const sql = { exec(query, ...bindings) {
@@ -39,8 +39,9 @@ function startService() {
     storage: { sql, getAlarm: async () => alarm, setAlarm: async time => { alarm = time; } },
     getWebSockets: tag => sockets.filter(socket => socket.tag === tag && socket.readyState === 1),
     waitUntil: promise => waits.push(promise),
+    getWebSocketAutoResponseTimestamp: socket => socket.answered ? new Date(socket.answered) : null,
   };
-  contacts = new ContactService(sql, { read: id => rooms.get(id) }, () => Response.json({}), {}, promise => waits.push(promise), () => {},
+  contacts = new ContactService(sql, { read: id => rooms.get(id) }, () => Response.json({}), env, promise => waits.push(promise), () => {},
     profile => service.callsChanged(profile));
   service = new MessageService(ctx, contacts);
 }
@@ -53,6 +54,7 @@ beforeEach(() => {
   alarm = null;
   waits = [];
   rooms = new Map();
+  env = {};
   startService();
 });
 
@@ -431,4 +433,98 @@ test('an open app hears when a call starts and stops ringing', async () => {
   heard();
   await post(ben, '/accept', { room: answered });
   assert.deepEqual(heard(), [[], calls, []], 'other tabs stop ringing after an answer');
+});
+
+test('a message makes a notification unless the app is on screen', () => {
+  mock.timers.reset();
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.UTC(2027, 0, 1) });
+  const [ana, ben] = friends();
+  const pushed = [];
+  contacts.pushMessage = (...details) => pushed.push(details);
+  const anaSocket = benOffline(ana, ben);
+  const send = extra => { const sent = message(ben, extra); tell(anaSocket, 'send', sent); return sent; };
+  const taken = () => pushed.splice(0);
+
+  const offline = send();
+  assert.deepEqual(taken(), [[ben.code, ana.code, offline.id]], 'the app is closed');
+  tell(anaSocket, 'send', offline);
+  assert.deepEqual(taken(), [], 'a repeat does not notify again');
+  send({ quiet: true });
+  assert.deepEqual(taken(), [], 'edits and deletes');
+
+  const benSocket = connect(ben);
+  const confirm = ({ id }) => tell(benSocket, 'received', { messages: [{ from: ana.code, id }] });
+  confirm(send());
+  assert.equal(taken().length, 1, 'connected, but it never said it is on screen');
+  tell(benSocket, 'visible', { visible: true });
+  confirm(send());
+  mock.timers.tick(60_000);
+  assert.deepEqual(taken(), [], 'on screen');
+  mock.timers.tick(11_000);
+  confirm(send());
+  assert.equal(taken().length, 1, 'silent for over 70 seconds');
+  benSocket.answered = Date.now();
+  confirm(send());
+  mock.timers.tick(20_000);
+  assert.deepEqual(taken(), [], 'it answered again');
+  const lost = send();
+  assert.deepEqual(taken(), []);
+  mock.timers.tick(10_000);
+  assert.deepEqual(taken(), [[ben.code, ana.code, lost.id]], 'on screen, but the message was never confirmed');
+  confirm(lost);
+  tell(benSocket, 'visible', { visible: false });
+  confirm(send());
+  assert.equal(taken().length, 1, 'hidden');
+  tell(benSocket, 'visible', { visible: 'yes' });
+  assert.equal(benSocket.take('error').length, 1);
+});
+
+test('message notifications only go to devices that asked, and say nothing but who it is from', async t => {
+  const rsa = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign']);
+  const pem = Buffer.from(await crypto.subtle.exportKey('pkcs8', rsa.privateKey)).toString('base64');
+  const ec = async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    return { d: (await crypto.subtle.exportKey('jwk', pair.privateKey)).d, key: Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64url') };
+  };
+  const vapid = await ec();
+  env = { VAPID_PUBLIC_KEY: vapid.key, VAPID_PRIVATE_KEY: vapid.d, FCM_SERVICE_ACCOUNT: JSON.stringify({
+    project_id: 'test', client_email: 'test@example.com', private_key: '-----BEGIN PRIVATE KEY-----' + pem + '-----END PRIVATE KEY-----' }) };
+  startService();
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, { headers, body }) => {
+    if (String(url).includes('oauth2')) return Response.json({ access_token: 'token', expires_in: 3600 });
+    requests.push({ url: String(url), ttl: headers.TTL, message: String(url).includes('fcm') && JSON.parse(body).message });
+    return new Response('');
+  });
+  const [ana, ben] = friends();
+  const { token } = db.prepare('SELECT token FROM profiles WHERE code = ?').get(ben.code);
+  const post = async (path, body) => assert.equal((await contacts.fetch(new Request('https://test/api/contacts' + path, {
+    method: 'POST', headers: { Cookie: '__Host-chatlingua=' + token }, body: JSON.stringify(body),
+  }))).status, 201);
+  const [oldPhone, phone] = ['o'.repeat(120), 'p'.repeat(120)];
+  const keys = { p256dh: (await ec()).key, auth: randomBytes(16).toString('base64url') };
+  await post('/fcm-register', { token: oldPhone });
+  await post('/fcm-register', { token: phone, messages: true });
+  await post('/push-subscribe', { endpoint: 'https://push.googleapis.com/old', keys });
+  await post('/push-subscribe', { endpoint: 'https://push.googleapis.com/new', keys, messages: true });
+
+  const sent = message(ben);
+  tell(benOffline(ana, ben), 'send', sent);
+  await Promise.all(waits);
+  assert.equal(requests.length, 2);
+  const firebase = only(requests.filter(({ message }) => message)).message;
+  assert.equal(firebase.token, phone);
+  assert.deepEqual(firebase.data, { type: 'message', sender: ana.code, name: 'Friend', id: sent.id });
+  assert.ok(!Object.keys(firebase.data).some(key => /^(from|message_type|google|gcm)/.test(key)), 'Firebase refuses these names');
+  assert.deepEqual(firebase.android, { priority: 'HIGH', ttl: '2419200s' });
+  const web = only(requests.filter(({ message }) => !message));
+  assert.deepEqual([web.url, web.ttl], ['https://push.googleapis.com/new', '2419200']);
+
+  requests.length = 0;
+  await post('/fcm-register', { token: phone });
+  contacts.push(ben.code, { type: 'ring' }, { ttl: 45 });
+  await Promise.all(waits);
+  assert.equal(requests.length, 4, 'calls still reach every device');
+  assert.ok(requests.every(({ ttl, message }) => message ? message.android.ttl === '45s' : ttl === '45'));
+  assert.equal(db.prepare('SELECT sum(messages) AS n FROM fcm_tokens').get().n, 0, 'turning chat off stops them');
 });

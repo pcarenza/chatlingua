@@ -1,4 +1,4 @@
-// Service worker: shows incoming-call notifications delivered by Web Push.
+// Service worker: shows call and message notifications delivered by Web Push.
 const origin = self.location.origin;
 
 self.addEventListener('install', () => self.skipWaiting());
@@ -8,9 +8,24 @@ const closeRing = async room => {
   for (const notification of await self.registration.getNotifications({ tag: 'ring-' + room })) notification.close();
 };
 
+const openWindows = async () => (await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
+  .filter(client => client.url.startsWith(origin));
+const codePattern = /^[a-f0-9]{12}$/;
+
+// One notification per contact. The message itself is encrypted, so it can't be shown.
+async function showMessage({ sender, name }) {
+  if ((await openWindows()).some(client => client.visibilityState === 'visible')) return;
+  await self.registration.showNotification('New message from ' + (String(name ?? '').slice(0, 60) || 'Someone'), {
+    tag: 'chat-' + sender,
+    renotify: true,
+    data: { chat: sender },
+  });
+}
+
 self.addEventListener('push', event => {
   let message;
   try { message = event.data?.json(); } catch { return; }
+  if (message?.type === 'message' && codePattern.test(message.sender ?? '')) return event.waitUntil(showMessage(message));
   if (!message || !/^[a-f0-9]{36}$/.test(message.room ?? '')) return;
   if (message.type === 'cancel') return event.waitUntil(closeRing(message.room));
   if (message.type !== 'ring') return;
@@ -31,8 +46,10 @@ self.addEventListener('push', event => {
 });
 
 self.addEventListener('notificationclick', event => {
-  const room = event.notification.data?.room;
+  const { room, chat } = event.notification.data ?? {};
   event.notification.close();
+  // After #, so the contact code isn't sent to the server.
+  if (codePattern.test(chat ?? '')) return event.waitUntil(openApp({ type: 'chat', code: chat }, '/#chat=' + chat));
   if (!/^[a-f0-9]{36}$/.test(room ?? '')) return;
   if (event.action === 'decline') {
     event.waitUntil(fetch('/api/contacts/decline', {
@@ -40,14 +57,13 @@ self.addEventListener('notificationclick', event => {
     }).catch(() => {}));
     return;
   }
-  event.waitUntil((async () => {
-    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const existing = windows.find(client => client.url.startsWith(origin));
-    if (existing) {
-      await existing.focus().catch(() => {});
-      existing.postMessage({ type: 'answer', room });
-    } else {
-      await self.clients.openWindow('/?answer=' + room);
-    }
-  })());
+  event.waitUntil(openApp({ type: 'answer', room }, '/?answer=' + room));
 });
+
+// Uses an open tab if there is one.
+async function openApp(message, url) {
+  const [existing] = await openWindows();
+  if (!existing) return self.clients.openWindow(url);
+  await existing.focus().catch(() => {});
+  existing.postMessage(message);
+}

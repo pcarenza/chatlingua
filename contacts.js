@@ -9,6 +9,8 @@ const cookieToken = request => request.headers.get('Cookie')?.split(/;\s*/).find
 const setCookie = token => ({ 'Set-Cookie': cookieName + '=' + token + '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000' });
 const codePattern = /^[a-f0-9]{12}$/;
 const ringLifetime = 45_000;
+// The longest Firebase allows.
+const messageLifetime = 28 * 86_400;
 const maxSubscriptions = 5;
 const maxFcmTokens = 5;
 const fcmTokenPattern = /^[A-Za-z0-9_:-]{100,300}$/;
@@ -45,6 +47,12 @@ export class ContactService {
     sql.exec('CREATE INDEX IF NOT EXISTS push_subscriptions_owner ON push_subscriptions(owner, created)');
     sql.exec('CREATE TABLE IF NOT EXISTS fcm_tokens (owner TEXT NOT NULL, token TEXT PRIMARY KEY, created INTEGER NOT NULL)');
     sql.exec('CREATE INDEX IF NOT EXISTS fcm_tokens_owner ON fcm_tokens(owner, created)');
+    // Whether the device also wants message notifications. Older apps and people with chat turned off don't ask for them.
+    for (const table of ['push_subscriptions', 'fcm_tokens']) {
+      if (!sql.exec('PRAGMA table_info(' + table + ')').toArray().some(column => column.name === 'messages')) {
+        sql.exec('ALTER TABLE ' + table + ' ADD COLUMN messages INTEGER NOT NULL DEFAULT 0');
+      }
+    }
   }
 
   first(query, ...bindings) {
@@ -59,13 +67,25 @@ export class ContactService {
 
   // Tells a profile's devices that a call started or stopped ringing. An open app hears it over its connection; the
   // notification reaches the others, and covers a connection that has died unnoticed.
-  // Best effort; dead subscriptions are removed.
   push(owner, message, options) {
     this.onCall(owner);
     this.pushFcm(owner, message);
+    this.pushWeb(owner, message, options);
+  }
+
+  // Tells a profile's devices about a new message. The server can't read it, so only the sender's name is shown.
+  pushMessage(owner, from, id) {
+    const label = this.first('SELECT label FROM contacts WHERE owner = ? AND code = ?', owner, from)?.label ?? from;
+    const message = { type: 'message', sender: from, name: label, id };
+    this.pushFcm(owner, message, messageLifetime, 1);
+    this.pushWeb(owner, message, { ttl: messageLifetime }, 1);
+  }
+
+  // Best-effort Web Push to every browser of a profile, or only those that want messages; dead subscriptions are removed.
+  pushWeb(owner, message, options, messages = 0) {
     const config = pushConfig(this.env);
     if (!config) return;
-    const subscriptions = this.sql.exec('SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE owner = ?', owner).toArray();
+    const subscriptions = this.sql.exec('SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE owner = ? AND messages >= ?', owner, messages).toArray();
     if (!subscriptions.length) return;
     this.waitUntil(Promise.all(subscriptions.map(async subscription => {
       const status = await sendPush(subscription, message, config, options);
@@ -73,14 +93,14 @@ export class ContactService {
     })));
   }
 
-  // Best-effort FCM data message to every Android device of a profile; dead tokens are removed.
-  pushFcm(owner, message) {
+  // The same through Firebase, to every Android device.
+  pushFcm(owner, message, ttl, messages = 0) {
     const config = fcmConfig(this.env);
     if (!config) return;
-    const tokens = this.sql.exec('SELECT token FROM fcm_tokens WHERE owner = ?', owner).toArray();
+    const tokens = this.sql.exec('SELECT token FROM fcm_tokens WHERE owner = ? AND messages >= ?', owner, messages).toArray();
     if (!tokens.length) return;
     this.waitUntil(Promise.all(tokens.map(async ({ token }) => {
-      if (await sendFcm(token, message, config) === 'gone') this.sql.exec('DELETE FROM fcm_tokens WHERE token = ?', token);
+      if (await sendFcm(token, message, config, ttl) === 'gone') this.sql.exec('DELETE FROM fcm_tokens WHERE token = ?', token);
     })));
   }
 
@@ -193,8 +213,8 @@ export class ContactService {
       if (typeof keys?.p256dh !== 'string' || typeof keys?.auth !== 'string' || keys.p256dh.length > 100 || keys.auth.length > 40) {
         return error('Invalid push subscription.', 400);
       }
-      this.sql.exec('INSERT OR REPLACE INTO push_subscriptions (owner, endpoint, p256dh, auth, created) VALUES (?, ?, ?, ?, ?)',
-        owner, endpoint, keys.p256dh, keys.auth, now);
+      this.sql.exec('INSERT OR REPLACE INTO push_subscriptions (owner, endpoint, p256dh, auth, created, messages) VALUES (?, ?, ?, ?, ?, ?)',
+        owner, endpoint, keys.p256dh, keys.auth, now, input.messages === true ? 1 : 0);
       this.sql.exec(`DELETE FROM push_subscriptions WHERE owner = ? AND endpoint NOT IN
         (SELECT endpoint FROM push_subscriptions WHERE owner = ? ORDER BY created DESC, rowid DESC LIMIT ?)`, owner, owner, maxSubscriptions);
       return json({}, 201);
@@ -207,7 +227,8 @@ export class ContactService {
         this.sql.exec('DELETE FROM fcm_tokens WHERE owner = ? AND token = ?', owner, fcmToken);
         return json({});
       }
-      this.sql.exec('INSERT OR REPLACE INTO fcm_tokens (owner, token, created) VALUES (?, ?, ?)', owner, fcmToken, now);
+      this.sql.exec('INSERT OR REPLACE INTO fcm_tokens (owner, token, created, messages) VALUES (?, ?, ?, ?)',
+        owner, fcmToken, now, input.messages === true ? 1 : 0);
       this.sql.exec(`DELETE FROM fcm_tokens WHERE owner = ? AND token NOT IN
         (SELECT token FROM fcm_tokens WHERE owner = ? ORDER BY created DESC, rowid DESC LIMIT ?)`, owner, owner, maxFcmTokens);
       return json({}, 201);

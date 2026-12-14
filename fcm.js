@@ -58,13 +58,14 @@ export async function accessToken(config) {
   return token;
 }
 
-// Sends a data message. Returns 'ok', 'gone' (token should be deleted) or 'error'.
-export async function sendFcm(deviceToken, data, config) {
+// Sends a data message, which waits up to ttl seconds for the phone. Firebase refuses some names in it, such as "from".
+// Returns 'ok', 'gone' (token should be deleted) or 'error'.
+export async function sendFcm(deviceToken, data, config, ttl = 45) {
   try {
     const body = JSON.stringify({ message: {
       token: deviceToken,
       data: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, String(value)])),
-      android: { priority: 'HIGH', ttl: '45s' },
+      android: { priority: 'HIGH', ttl: ttl + 's' },
     } });
     const send = async () => fetch('https://fcm.googleapis.com/v1/projects/' + encodeURIComponent(config.projectId) + '/messages:send', {
       method: 'POST',
@@ -76,7 +77,7 @@ export async function sendFcm(deviceToken, data, config) {
     if (response.status === 401) { tokens.delete(config.email); await response.body?.cancel(); response = await send(); }
     if (response.ok) { await response.body?.cancel(); return 'ok'; }
     const text = await response.text().catch(() => '');
-    return response.status === 404 || /UNREGISTERED|INVALID_ARGUMENT/.test(text) ? 'gone' : 'error';
+    return response.status === 404 || /UNREGISTERED/.test(text) || (/INVALID_ARGUMENT/.test(text) && /registration token/i.test(text)) ? 'gone' : 'error';
   } catch {
     return 'error';
   }

@@ -28,6 +28,31 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     if (!signal.aborted) channel.postMessage({ profile, online });
   };
   let wake = () => {};
+  // Which tabs are on screen, so the server knows whether a message needs a notification.
+  const tab = crypto.randomUUID();
+  const shown = new Set();
+  const others = new Set();
+  // A tab that is closed or crashes may not get to say so, but it always loses its lock.
+  const lockOf = id => 'chatlingua-tab-' + id;
+  let present = false;
+  const see = (id, visible) => {
+    if (visible) shown.add(id); else shown.delete(id);
+    link?.visible();
+    if (id === tab || others.has(id)) return;
+    others.add(id);
+    navigator.locks.request(lockOf(id), { signal }, () => {
+      others.delete(id);
+      shown.delete(id);
+      link?.visible();
+    }).catch(() => {});
+  };
+  const tellShown = visible => {
+    if (!present) return;
+    see(tab, visible);
+    if (!signal.aborted) channel.postMessage({ profile, tab, visible });
+  };
+  const onVisibility = () => tellShown(!document.hidden);
+  const onPageHide = () => tellShown(false);
 
   const changed = chat => {
     onChange(chat);
@@ -41,6 +66,8 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
       if (data.askStatus && leader && connected !== undefined) channel.postMessage({ profile, online: connected });
       if (!leader && typeof data.online === 'boolean') onStatus(data.online);
       if (data.calls) onCalls();
+      if (data.tab) see(data.tab, data.visible);
+      if (data.askShown) onVisibility();
     }
     if (data.changed) onChange(data.changed);
     if (data.push) link?.push();
@@ -103,7 +130,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     const answer = (name, value) => waiting.get(name)?.resolve(value);
 
     // Returns undefined once the server has it, or the reason it can't be sent.
-    async function sendItem({ seq, id, chat }) {
+    async function sendItem({ seq, id, chat, payload: { type } }) {
       let devices = (await store.contact(chat))?.devices ?? [];
       for (let attempt = 0; attempt < 3; attempt++) {
         if (!devices.length) {
@@ -119,7 +146,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
         const body = await encryptMessage(payload, {
           id, privateKey: me.privateKey, from: me, to: { profile: chat, device, key },
         });
-        const reply = await ask('send:' + id, 'send', { id, to: chat, device, body });
+        const reply = await ask('send:' + id, 'send', { id, to: chat, device, body, ...type !== 'text' && { quiet: true } });
         if (reply.code !== 'device-changed') return reply.code ? reply : undefined;
         devices = reply.devices;
       }
@@ -239,6 +266,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     socket.onopen = () => {
       if (over) return;
       tell('hello', { device: me.device, key: me.key });
+      link.visible();
       later(ping, pingEvery);
     };
     // Frames are handled strictly in order. If one can't be saved, reconnecting gets it again.
@@ -253,7 +281,12 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     socket.onclose = ({ code }) => end(code);
     later(() => { if (!ready) end(); }, replyWithin);
     signal.addEventListener('abort', end);
+    let told;
     link = {
+      visible() {
+        const visible = shown.size > 0;
+        if (visible !== told && socket.readyState === WebSocket.OPEN) tell('visible', { visible: told = visible });
+      },
       push() {
         if (!ready) return;
         sendQueue();
@@ -292,14 +325,26 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
 
   return {
     start() {
-      channel.postMessage({ profile, askStatus: true });
+      channel.postMessage({ profile, askStatus: true, askShown: true });
+      navigator.locks.request(lockOf(tab), { signal }, () => new Promise(resolve => {
+        present = true;
+        signal.addEventListener('abort', resolve);
+        onVisibility();
+      })).catch(() => {});
       addEventListener('online', onOnline);
+      document.addEventListener('visibilitychange', onVisibility);
+      addEventListener('pagehide', onPageHide);
+      addEventListener('pageshow', onVisibility);
       // Asks the browser not to clear saved chats when space runs low.
       navigator.storage?.persist?.().catch(() => {});
       navigator.locks.request('chatlingua-chat', { signal }, run).catch(() => {});
     },
     stop() {
       removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      removeEventListener('pagehide', onPageHide);
+      removeEventListener('pageshow', onVisibility);
+      tellShown(false);
       clearTimeout(grace);
       stopping.abort();
       wake();

@@ -5,7 +5,8 @@
 // App to server:
 //   hello          { device, key }                       must be first
 //   keys           { profile }                           asks for a contact's devices
-//   send           { id, to, device, body }              one encrypted copy for one device
+//   send           { id, to, device, body, quiet? }      one encrypted copy for one device; quiet: an edit or delete, so no notification
+//   visible        { visible }                           whether the app is on screen; if not, messages also make a notification
 //   received       { messages: [{ from, id }] }          only after saving them
 //   read           { messages: [{ from, id }] }
 //   receipts-saved { receipts: [{ id, to, device, state }] }
@@ -42,17 +43,22 @@ export const limits = {
   // A profile belongs to one browser or app for now, so a new device replaces the old one.
   devices: 1,
   sockets: 10,
+  // The app pings every 30 seconds, so one that has been silent longer than this may be gone.
+  visibleFor: 70_000,
+  // How long an app on screen has to confirm a message before there is a notification after all.
+  confirmWithin: 10_000,
   messageLife: 30 * day,
   receiptLife: 90 * day,
 };
 
-const actions = new Map(Object.entries({ keys: 'keys', send: 'send', received: 'settle', read: 'settle', 'receipts-saved': 'receiptsSaved' }));
+const actions = new Map(Object.entries({ keys: 'keys', send: 'send', received: 'settle', read: 'settle', 'receipts-saved': 'receiptsSaved', visible: 'visible' }));
 
 export class MessageService {
   constructor(ctx, contacts) {
     this.ctx = ctx;
     this.sql = ctx.storage.sql;
     this.contacts = contacts;
+    this.unconfirmed = new Map();
     const { sql } = this;
     sql.exec('CREATE TABLE IF NOT EXISTS devices (profile TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (profile, id))');
     // AUTOINCREMENT matters: each socket remembers the last seq it was sent, so numbers must never be reused.
@@ -144,7 +150,32 @@ export class MessageService {
     this.reply(socket, { type: 'keys', profile, devices: this.devices(profile) });
   }
 
-  send(socket, state, { id, to, device, body }) {
+  visible(socket, state, { visible }) {
+    if (typeof visible !== 'boolean') return this.error(socket, 'invalid');
+    socket.serializeAttachment({ ...state, visible: visible ? Date.now() : 0 });
+  }
+
+  // Whether someone seems to have the app on screen. A connection alone doesn't say so: Android keeps those of hidden apps.
+  watching(profile) {
+    return this.active(profile).some(socket => {
+      const { visible } = socket.deserializeAttachment();
+      const answered = this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? 0;
+      return visible && Date.now() - Math.max(visible, answered) < limits.visibleFor;
+    });
+  }
+
+  notify(profile, from, id) {
+    if (!this.watching(profile)) return this.contacts.pushMessage(profile, from, id);
+    // The connection may have just died, so make sure the message really arrives.
+    this.unconfirmed.set(from + id, setTimeout(() => {
+      this.unconfirmed.delete(from + id);
+      if (this.first('SELECT 1 AS found FROM messages WHERE sender = ? AND id = ? AND recipient = ?', from, id, profile)) {
+        this.contacts.pushMessage(profile, from, id);
+      }
+    }, limits.confirmWithin));
+  }
+
+  send(socket, state, { id, to, device, body, quiet }) {
     if (!matches(uuidPattern, id) || !matches(codePattern, to) || !matches(uuidPattern, device)) return this.error(socket, 'invalid');
     const refuse = (code, details) => this.error(socket, code, { id, profile: to, ...details });
     if (typeof body === 'string' && body.length > limits.body) return refuse('too-long');
@@ -176,6 +207,7 @@ export class MessageService {
     confirm(now);
     this.ctx.waitUntil(this.scheduleCleanup());
     this.deliver(to);
+    if (quiet !== true) this.notify(to, state.profile, id);
   }
 
   // The recipient saved (received) or opened (read) messages: drop the server's copy and tell the sender.
@@ -188,6 +220,8 @@ export class MessageService {
     const changed = new Map();
     const allowed = new Map();
     for (const { from, id } of messages) {
+      clearTimeout(this.unconfirmed.get(from + id));
+      this.unconfirmed.delete(from + id);
       const removed = this.first('DELETE FROM messages WHERE recipient = ? AND device = ? AND sender = ? AND id = ? RETURNING created', profile, device, from, id);
       if (!removed) {
         // Normal for "read", which comes after the copy was deleted. Anything else is a repeat.

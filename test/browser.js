@@ -28,10 +28,14 @@ export async function launch() {
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   const waiting = new Map();
   const loads = new Map();
+  const workers = new Map();
   let next = 0;
   socket.onmessage = ({ data }) => {
-    const { id, result, error, method, sessionId } = JSON.parse(data);
+    const { id, result, error, method, params, sessionId } = JSON.parse(data);
     if (method === 'Page.loadEventFired') loads.get(sessionId)?.();
+    if (method === 'ServiceWorker.workerRegistrationUpdated') for (const { scopeURL, registrationId } of params.registrations) {
+      if (scopeURL.startsWith('http')) workers.set(sessionId, registrationId);
+    }
     if (!waiting.has(id)) return;
     const { resolve, reject } = waiting.get(id);
     waiting.delete(id);
@@ -67,6 +71,13 @@ export async function launch() {
             return result.value;
           },
           close: () => call('Target.closeTarget', { targetId }),
+          // Hands the page's service worker a push message, like the browser's push service would.
+          async push(message) {
+            await call('ServiceWorker.enable', {}, sessionId);
+            for (let i = 0; i < 50 && !workers.get(sessionId); i++) await new Promise(resolve => setTimeout(resolve, 100));
+            await call('ServiceWorker.deliverPushMessage', { origin: new URL(url).origin, registrationId: workers.get(sessionId), data: JSON.stringify(message) }, sessionId);
+          },
+          allowNotifications: () => call('Browser.grantPermissions', { origin: new URL(url).origin, permissions: ['notifications'], browserContextId }),
         };
       };
     },

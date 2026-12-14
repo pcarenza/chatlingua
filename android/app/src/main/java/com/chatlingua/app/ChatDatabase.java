@@ -87,6 +87,14 @@ final class ChatDatabase extends SQLiteOpenHelper {
         }
     }
 
+    /** Whether this message from a contact was saved and opened here. The key and tag are set in chat-database.js. */
+    synchronized boolean alreadyRead(String chat, String id) {
+        String key = "[\"" + chat + "\",\"them\",\"" + id + "\"]";
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT tag FROM records WHERE store = 'messages' AND key = ?", new String[] { key })) {
+            return cursor.moveToFirst() && !"unread".equals(cursor.getString(0));
+        }
+    }
+
     /** Saves all changes or none. Returns "false" if something else was saved since the revision they are based on. */
     synchronized String commit(String json) {
         SQLiteDatabase db = getWritableDatabase();

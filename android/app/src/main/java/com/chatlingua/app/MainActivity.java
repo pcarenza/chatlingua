@@ -75,6 +75,9 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean stickerImporting = new AtomicBoolean(false);
     private ValueCallback<Uri[]> fileChooser;
     private String[] pendingCall;
+    private String pendingChat;
+    // Android can open a second copy of the screen, so these are counted.
+    private static volatile int screens;
     private boolean pageLoaded;
     private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { notifyAudioDevices(); }
@@ -197,6 +200,10 @@ public final class MainActivity extends Activity {
         if (pendingCall != null && pendingCall[0].equals("answer") && pendingCall[1].matches("[a-f0-9]{36}")) {
             page = ORIGIN + "/?answer=" + pendingCall[1];
             pendingCall = null;
+        } else if (pendingChat != null) {
+            // After #, so the contact code isn't sent to the server.
+            page = ORIGIN + "/#chat=" + pendingChat;
+            pendingChat = null;
         }
         web.loadUrl(page);
     }
@@ -219,8 +226,14 @@ public final class MainActivity extends Activity {
         web.evaluateJavascript("window.chatlinguaFcmToken?.(" + JSONObject.quote(token) + ")", null);
     }
 
-    // Reads the Answer/Decline/full-screen extras set by the incoming-call notification.
+    // Reads the extras set by the call and message notifications.
     private void handleCallIntent(Intent intent) {
+        String chat = intent.getStringExtra("chat");
+        if (chat != null) {
+            intent.removeExtra("chat");
+            if (chat.matches("[a-f0-9]{12}")) pendingChat = chat;
+            return;
+        }
         String action = intent.getStringExtra("action");
         String room = intent.getStringExtra("room");
         if (action == null || room == null) return;
@@ -234,7 +247,12 @@ public final class MainActivity extends Activity {
     }
 
     private void dispatchCall() {
-        if (pendingCall == null || !pageLoaded || isDestroyed()) return;
+        if (!pageLoaded || isDestroyed()) return;
+        if (pendingChat != null) {
+            web.evaluateJavascript("window.chatlinguaOpenChat?.(" + JSONObject.quote(pendingChat) + ")", null);
+            pendingChat = null;
+        }
+        if (pendingCall == null) return;
         String[] call = pendingCall;
         pendingCall = null;
         web.evaluateJavascript("window.chatlinguaCallAction?.(" + JSONObject.quote(call[0]) + "," + JSONObject.quote(call[1]) + ")", null);
@@ -601,12 +619,18 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String fcmToken() {
             return FcmToken.cached(MainActivity.this);
         }
-        @JavascriptInterface public void requestNotificationPermission() {
+        @JavascriptInterface public void clearMessages(String code) {
+            MessageNotifications.clear(MainActivity.this, code);
+        }
+        @JavascriptInterface public void requestNotificationPermission() { askForNotifications("askedNotifications"); }
+        @JavascriptInterface public void requestMessageNotifications() { askForNotifications("askedMessageNotifications"); }
+        // Asks once per reason.
+        private void askForNotifications(String reason) {
             runOnUiThread(() -> {
                 if (isDestroyed() || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
                 SharedPreferences prefs = getSharedPreferences("chatlingua", MODE_PRIVATE);
-                if (prefs.getBoolean("askedNotifications", false)) return;
-                prefs.edit().putBoolean("askedNotifications", true).apply();
+                if (prefs.getBoolean(reason, false)) return;
+                prefs.edit().putBoolean("askedNotifications", true).putBoolean(reason, true).apply();
                 requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION);
             });
         }
@@ -731,6 +755,13 @@ public final class MainActivity extends Activity {
         if (!isDestroyed()) web.evaluateJavascript("globalThis.androidPictureInPicture?.(" + mode + ")", null);
     }
 
+    static boolean onScreen() { return screens > 0; }
+
+    @Override protected void onStart() {
+        super.onStart();
+        screens++;
+    }
+
     @Override protected void onPause() {
         super.onPause();
         CookieManager.getInstance().flush();
@@ -738,6 +769,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
+        screens--;
         setShowWhenLocked(false);
         setTurnScreenOn(false);
         CookieManager.getInstance().flush();

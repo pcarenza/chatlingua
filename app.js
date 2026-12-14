@@ -377,7 +377,7 @@ async function syncPush() {
       userVisibleOnly: true,
       applicationServerKey: Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0)),
     });
-    await contactsRequest('/push-subscribe', subscription.toJSON());
+    await contactsRequest('/push-subscribe', { ...subscription.toJSON(), messages: messageNotifications });
   } catch {
     pushSynced = false;
   }
@@ -393,12 +393,13 @@ async function syncFcm(token) {
     if (typeof token !== 'string' || !token) return;
     let last = lastFcmToken;
     try { last ??= localStorage.getItem('fcmToken'); } catch {}
-    if (last === token) return;
+    const registered = token + (messageNotifications ? ' messages' : '');
+    if (last === registered) return;
     fcmBusyUntil = Date.now() + 60_000;
-    await contactsRequest('/fcm-register', { token });
+    await contactsRequest('/fcm-register', { token, messages: messageNotifications });
     fcmBusyUntil = 0;
-    lastFcmToken = token;
-    try { localStorage.setItem('fcmToken', token); } catch {}
+    lastFcmToken = registered;
+    try { localStorage.setItem('fcmToken', registered); } catch {}
   } catch {}
 }
 let pendingFcmToken;
@@ -434,7 +435,19 @@ const conversations = createConversations({
     scheduleContacts();
   },
   onCalls: callsChanged,
+  async clearNotification(code) {
+    if (android) return android.clearMessages?.(code);
+    if (!pushSupported) return;
+    const registration = await navigator.serviceWorker.getRegistration();
+    for (const notification of await registration?.getNotifications({ tag: 'chat-' + code }) ?? []) notification.close();
+  },
 });
+// Android apps before 0.1.9 can't show them.
+const messageNotifications = Boolean(conversations) && (!android || typeof android.clearMessages === 'function');
+// Called by Android and the push service worker when a message notification is tapped.
+globalThis.chatlinguaOpenChat = code => {
+  if (/^[a-f0-9]{12}$/.test(code)) conversations?.open(code);
+};
 
 function renderContacts(state) {
   const list = get('contact-list');
@@ -495,7 +508,9 @@ function renderContacts(state) {
   pendingFcmToken = undefined;
   if (android?.requestNotificationPermission && !askedAndroidNotifications) {
     askedAndroidNotifications = true;
-    android.requestNotificationPermission();
+    // Someone who said no to call notifications is asked once more after turning on chat.
+    if (messageNotifications) android.requestMessageNotifications();
+    else android.requestNotificationPermission();
   }
 }
 
@@ -568,7 +583,7 @@ function setupContacts() {
   get('enable-notifications').addEventListener('click', async () => {
     try {
       const result = await Notification.requestPermission();
-      contactStatus(result === 'granted' ? t('Call notifications enabled.')
+      contactStatus(result === 'granted' ? t('Notifications enabled.')
         : result === 'denied' ? t('Notifications are blocked in your browser settings.') : '');
     } catch {}
     updateNotificationButton();
@@ -578,12 +593,18 @@ function setupContacts() {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
     navigator.serviceWorker.addEventListener('message', event => {
       if (event.data?.type === 'answer') globalThis.chatlinguaCallAction('answer', event.data.room);
+      if (event.data?.type === 'chat') globalThis.chatlinguaOpenChat(event.data.code);
     });
   }
   const answerRoom = new URL(location.href).searchParams.get('answer');
   if (answerRoom) {
     history.replaceState(null, '', location.pathname);
     if (/^[a-f0-9]{36}$/.test(answerRoom)) globalThis.chatlinguaCallAction('answer', answerRoom);
+  }
+  const chat = /^#chat=(.+)$/.exec(location.hash)?.[1];
+  if (chat) {
+    history.replaceState(null, '', location.pathname + location.search);
+    globalThis.chatlinguaOpenChat(chat);
   }
   refreshContacts();
   // While connected, the server says when something rings. Without a connection, stay below the 45-second ring lifetime.

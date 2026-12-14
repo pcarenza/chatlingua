@@ -87,8 +87,11 @@ Each stage can be tested alone. Chat stays behind a hidden setting until stage 5
 | 3. Conversation screen | `conversations.js`, Message button, unread counts, ticks, translation, four languages | Two browser profiles can chat with one of them offline | 1–2 sessions |
 | 4. Safe storage and notifications | Native SQLite, Back button, 30-day history, ringing over the WebSocket, push changes, Android 0.1.7 and 0.1.9. See the stage 4 plan | No message is lost when the app is swiped away, a closed phone is notified, and tapping opens the right chat | 3–4 sessions |
 | 5. Real use | Two-phone test, fixes, turn it on | A few days of use with no lost or repeated messages | 1 session |
+| 6. Rich chat (asked for by Peter, 2026-12-13; not planned in detail) | Saved chat works like the in-call chat: stickers, and sound and video that play inside the conversation | To be agreed | To be estimated |
 
 Afterwards, calls with a saved contact can use the same conversation, so call chat is kept too.
+
+To decide before stage 6: in a call, files go straight from one device to the other, because both are there. In saved chat the other person may be offline, so encrypted files have to wait on a server. That needs file storage, a size limit and a time limit that stay within the free plan. Whether it comes before or after chat is turned on for everyone is also open.
 
 ## Stage 4 plan
 
@@ -190,7 +193,7 @@ Translations and key-change notices go with the rest. Remembered keys stay, so a
 
 ### 4.4 Ringing over the WebSocket
 
-Status: written and tested in Chrome, not deployed. A ring, decline, hang-up or answer reached the other browser or tab in 0.1 to 0.9 seconds. An idle hour took 12 contact checks instead of 174. A decline also goes to the caller. Not tested in the Android app.
+Status: deployed (build `c4138a2cd6dda2e8`), tested in Chrome and in the Android app on an emulator. Peter checked it on phones on 2026-12-13: each call rang once. A ring, decline, hang-up or answer reached the other browser or tab in 0.1 to 0.9 seconds. An idle hour took 12 contact checks instead of 174. A decline also goes to the caller.
 
 An open app now asks for incoming calls every 20 seconds (4,320 requests a day).
 
@@ -203,6 +206,15 @@ An open app now asks for incoming calls every 20 seconds (4,320 requests a day).
 - **Done when:** ring, accept, decline and hang-up reach an open app within 2 seconds, each call rings once, two tabs agree, and requests over a fixed idle hour are counted before and after.
 
 ### 4.5 Message notifications
+
+Status: written, not deployed. Tested in Chrome, and in the Android app on an emulator with made-up pushes. Real Firebase delivery can only be tested after the deployment, on a phone.
+
+Added while building:
+
+- If the app seems to be on screen but doesn't confirm a message within 10 seconds, the server notifies after all. Otherwise a connection that had just died would have hidden the message.
+- A notification that arrives after the message was read is dropped.
+- Firebase refuses some field names, such as `from`, so the contact code is sent as `sender`. The server no longer forgets a phone just because Firebase refused a message.
+- During a call in the small window, the app counts as on screen, so there are no message notifications.
 
 **When to notify.** An open connection doesn't mean someone is looking: Android can freeze a hidden app while its connection stays up. So the app sends a new `visible` frame when it is shown or hidden. The server notifies unless a visible app has answered in the last 70 seconds. Cloudflare records [the last automatic reply](https://developers.cloudflare.com/durable-objects/api/state/#getwebsocketautoresponsetimestamp), so checking costs nothing.
 

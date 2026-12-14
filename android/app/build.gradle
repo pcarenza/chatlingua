@@ -33,10 +33,17 @@ android {
         if (providers.gradleProperty('chatlinguaArm64').orElse('false').get().toBoolean()) {
             ndk { abiFilters 'arm64-v8a' }
         }
+        if (testOrigin) {
+            // Not a real project. Firebase ignores notifications without settings, so tests couldn't hand the app any.
+            resValue 'string', 'google_app_id', '1:1:android:1'
+            resValue 'string', 'google_api_key', 'test'
+            resValue 'string', 'project_id', 'test'
+            resValue 'string', 'gcm_defaultSenderId', '1'
+        }
         minSdk 33
         targetSdk 34
-        versionCode cloudflareBuild ? 9 : 3
-        versionName cloudflareBuild ? '0.1.8' : '0.1.2'
+        versionCode cloudflareBuild ? 10 : 3
+        versionName cloudflareBuild ? '0.1.9' : '0.1.2'
     }
 }
 dependencies {
