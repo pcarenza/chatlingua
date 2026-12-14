@@ -86,7 +86,6 @@ test('rings, declines, hang-ups and answers reach open apps within two seconds',
   const [openAna, openBen] = [await browser.person(), await browser.person()];
   // Counts how often the app starts showing a ring.
   const watch = () => {
-    localStorage.setItem('chatlingua.savedChat', '1');
     window.rings = 0;
     new BroadcastChannel('chatlingua-chat').onmessage = ({ data }) => { if (data.online) window.connected = true; };
     addEventListener('DOMContentLoaded', () => {
@@ -149,7 +148,6 @@ test('without a connection, the app still looks for calls every 20 seconds', opt
   const open = await browser.person();
   await (await open(base)).run(post, '/profile', {});
   const page = await open(base, { init: () => {
-    localStorage.setItem('chatlingua.savedChat', '1');
     window.reads = [];
     window.refused = 0;
     window.WebSocket = class { constructor() { refused++; throw new Error('No connection'); } };

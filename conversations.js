@@ -7,7 +7,7 @@ import { serverTranslator, translateText } from './translation.js';
 const blockedText = {
   'not-contact': 'This person is no longer a contact.',
   'not-mutual': '{name} needs to add you first.',
-  'no-device': '{name} needs to open saved chat first.',
+  'no-device': '{name} needs to open ChatLingua first.',
   full: 'Their inbox is full. Your message is queued.',
 };
 const delivery = {
@@ -19,7 +19,8 @@ const onlineSetting = 'chatlingua.savedChatOnlineTranslation';
 export function createConversations({ t, interfaceLocale, sourceLocale, targetLocale, showOriginal, canCall, callContact,
   onConnection = () => {}, onCalls = () => {}, clearNotification = () => {} }) {
   try {
-    if (localStorage.getItem('chatlingua.savedChat') !== '1') return;
+    // On unless it was turned off by tapping the logo seven times.
+    if (localStorage.getItem('chatlingua.savedChat') === '0') return;
   } catch { return; }
 
   const make = (tag, label, parent) => {

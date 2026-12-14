@@ -1,6 +1,6 @@
 # ChatLingua
 
-ChatLingua is a one-to-one WebRTC video calling app with translated captions.
+ChatLingua is a one-to-one WebRTC video calling app with translated captions, and encrypted, translated chat with saved contacts.
 
 ## Make a call
 

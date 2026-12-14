@@ -54,9 +54,9 @@ function standIn() {
   };
 }
 
-// Opens the app's page and starts chat in it, as the app will.
+// Opens the app's page and starts chat in it, as the app does. The app's own chat is off, so the two don't compete.
 async function openTab(open, android) {
-  const page = await open(base);
+  const page = await open(base, { init: () => localStorage.setItem('chatlingua.savedChat', '0') });
   if (android) await page.run(standIn);
   const code = await page.run(async () => {
     const { openChatStore } = await import('/chat-store.js');
@@ -553,6 +553,7 @@ test('phone chat toggle, incoming call controls and draft restoration', { ...opt
     const post = (path, body) => fetch('/api/contacts/' + path, { method: 'POST', body: JSON.stringify(body) });
     const { code } = await (await post('profile', {})).json();
     await post('save', { code: other, label: 'Caller' });
+    localStorage.setItem('chatlingua.savedChat', '0');
     return code;
   }, caller.code);
   await caller.save(code);

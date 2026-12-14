@@ -22,7 +22,6 @@ const post = async (path, body) => (await fetch('/api/contacts' + path, { method
 
 // Keeps the frames this page sends, and lets the test hide it.
 const watch = () => {
-  localStorage.setItem('chatlingua.savedChat', '1');
   window.frames = [];
   window.tabs = new Set();
   new BroadcastChannel('chatlingua-chat').onmessage = ({ data }) => { if (data.visible) tabs.add(data.tab); };

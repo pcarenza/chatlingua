@@ -417,7 +417,7 @@ document.querySelector('.brand').addEventListener('click', () => {
   logoTaps.push(now);
   if (logoTaps.length < 7) return;
   logoTaps = [];
-  const enable = localStorage.getItem('chatlingua.savedChat') !== '1';
+  const enable = localStorage.getItem('chatlingua.savedChat') === '0';
   localStorage.setItem('chatlingua.savedChat', enable ? '1' : '0');
   toast(t(enable ? 'Saved chat is on.' : 'Saved chat is off.'));
   setTimeout(() => location.reload(), 900);

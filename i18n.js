@@ -31,7 +31,7 @@ Expired|Caducado|Expiré|Expirada
 Failed|Falló|Échec|Falhou
 This person is no longer a contact.|Esta persona ya no es un contacto.|Cette personne ne figure plus dans vos contacts.|Esta pessoa não está mais nos seus contatos.
 {name} needs to add you first.|{name} debe añadirte primero.|{name} doit d’abord vous ajouter.|{name} precisa adicionar você primeiro.
-{name} needs to open saved chat first.|{name} debe abrir primero el chat guardado.|{name} doit d’abord ouvrir les discussions enregistrées.|{name} precisa abrir as conversas salvas primeiro.
+{name} needs to open ChatLingua first.|{name} debe abrir primero ChatLingua.|{name} doit d’abord ouvrir ChatLingua.|{name} precisa abrir o ChatLingua primeiro.
 Their inbox is full. Your message is queued.|Su bandeja está llena. Tu mensaje está en cola.|Sa boîte de réception est pleine. Votre message est en attente.|A caixa de entrada está cheia. Sua mensagem está na fila.
 Offline. Messages will send when you reconnect.|Sin conexión. Los mensajes se enviarán cuando te conectes.|Hors ligne. Les messages partiront à votre reconnexion.|Sem conexão. As mensagens serão enviadas quando você se reconectar.
 Available after exchanging messages.|Disponible después de intercambiar mensajes.|Disponible après un échange de messages.|Disponível depois de trocar mensagens.

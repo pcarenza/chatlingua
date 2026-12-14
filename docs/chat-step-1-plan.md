@@ -1,6 +1,6 @@
 # Step 1 plan: chat that works without a call
 
-Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 to 4.3 are deployed (build `d1842ecce9252fab`, 2026-12-12) and in Android 0.1.7. Android 0.1.8 adds faster answering, so message notifications move to 0.1.9. Answering was checked on phones the same day. Stage 5 is not started. Written 2026-12-12.
+Status: stages 1 to 3 are deployed (build `9c374c22b5dd1117`) and passed a two-phone test, except that a message sent right before swiping the app away is lost. Stage 4 has started: 4.1 to 4.3 are deployed (build `d1842ecce9252fab`, 2026-12-12) and in Android 0.1.7. Android 0.1.8 adds faster answering, so message notifications move to 0.1.9. Answering was checked on phones the same day. 4.4 and 4.5 followed on 2026-12-13, with Android 0.1.9. Stage 5 started the same day: chat is on for everyone, because Peter needs testers. Written 2026-12-12.
 
 ## Goal
 
@@ -78,7 +78,7 @@ The full design is in [4.5](#45-message-notifications).
 
 ## Build order
 
-Each stage can be tested alone. Chat stays behind a hidden setting until stage 5.
+Each stage can be tested alone. Chat was behind a hidden setting until stage 5. Since 2026-12-13 it is on unless someone turns it off by tapping the logo seven times.
 
 | Stage | Work | Done when | Size |
 |---|---|---|---|
@@ -91,7 +91,7 @@ Each stage can be tested alone. Chat stays behind a hidden setting until stage 5
 
 Afterwards, calls with a saved contact can use the same conversation, so call chat is kept too.
 
-To decide before stage 6: in a call, files go straight from one device to the other, because both are there. In saved chat the other person may be offline, so encrypted files have to wait on a server. That needs file storage, a size limit and a time limit that stay within the free plan. Whether it comes before or after chat is turned on for everyone is also open.
+To decide before stage 6: in a call, files go straight from one device to the other, because both are there. In saved chat the other person may be offline, so encrypted files have to wait on a server. That needs file storage, a size limit and a time limit that stay within the free plan.
 
 ## Stage 4 plan
 
@@ -207,7 +207,7 @@ An open app now asks for incoming calls every 20 seconds (4,320 requests a day).
 
 ### 4.5 Message notifications
 
-Status: written, not deployed. Tested in Chrome, and in the Android app on an emulator with made-up pushes. Real Firebase delivery can only be tested after the deployment, on a phone.
+Status: the website part is deployed (build `9cb63f4c0502d8fb`, 2026-12-13). Android 0.1.9 is published. Peter tested it on a phone the same day: notified while swiped away and in the background, nothing while on screen or for edits and deletes, and calls still ring. A phone that was off all night is not tested yet.
 
 Added while building:
 
