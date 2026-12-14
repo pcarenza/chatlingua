@@ -62,11 +62,18 @@ const webp = (marker, length = 3000) => {
   header.write('WEBP', 8);
   return Buffer.concat([header, body]);
 };
-const encryptedSize = length => length + 16 * Math.ceil(length / 1_000_000);
 
-// Counts the requests for files that this tab makes.
+// Counts the requests for files that this tab makes, and keeps the connections so a test can drop one.
 function countFiles() {
   localStorage.setItem('chatlingua.savedChat', '0');
+  const Socket = window.WebSocket;
+  window.sockets = [];
+  window.WebSocket = class extends Socket {
+    constructor(...details) {
+      super(...details);
+      sockets.push(this);
+    }
+  };
   const load = window.fetch;
   window.fileRequests = 0;
   window.fetch = (url, ...rest) => {
@@ -93,6 +100,10 @@ async function openTab(open, android) {
     code,
     online: () => until(() => page.run(() => chat.online), 'connecting'),
     history: other => page.run(other => chat.store.history(other), other),
+    // Sends sound or video, with details such as { kind, mime, name }; returns its ID.
+    attach: (other, bytes, details) => page.run((other, base64, details) => chat.sync.sendFile(other,
+      { data: Uint8Array.from(atob(base64), char => char.charCodeAt(0)), ...details }).then(({ id }) => id),
+    other, bytes.toString('base64'), details),
     // Sends a sticker; returns its ID.
     sticker: (other, bytes, details) => page.run((other, base64, details) => chat.sync.sendFile(other,
       { kind: 'sticker', data: Uint8Array.from(atob(base64), char => char.charCodeAt(0)), ...details }).then(({ id }) => id),
@@ -103,7 +114,9 @@ async function openTab(open, android) {
     file: async (other, from, id) => {
       const base64 = await page.run(async (other, from, id) => {
         const data = await chat.store.file(other, from, id);
-        return data && btoa(String.fromCharCode(...data));
+        let text = '';
+        for (let i = 0; data && i < data.length; i += 8192) text += String.fromCharCode(...data.subarray(i, i + 8192));
+        return data && btoa(text);
       }, other, from, id);
       return base64 ? Buffer.from(base64, 'base64') : null;
     },
@@ -111,11 +124,12 @@ async function openTab(open, android) {
     save: other => page.run(other => fetch('/api/contacts/save', { method: 'POST', body: JSON.stringify({ code: other, label: 'Friend' }) }).then(() => {}), other),
     // What the server says to an upload of this size: the parts it is missing. Asking starts an upload if there was none,
     // so what it started is deleted again.
-    probe: (id, to, length) => page.run(async (id, to, size, me) => {
-      const answer = await (await fetch('/api/files/' + id, { method: 'POST', body: JSON.stringify({ to, size, parts: 1 }) })).json();
+    probe: (id, to, length) => page.run(async (id, to, length, me) => {
+      const parts = Math.ceil(length / 1_000_000);
+      const answer = await (await fetch('/api/files/' + id, { method: 'POST', body: JSON.stringify({ to, size: length + 16 * parts, parts }) })).json();
       if (answer.missing.length) await fetch('/api/files/' + me + '/' + id, { method: 'DELETE' });
       return answer.missing;
-    }, id, to, encryptedSize(length), code),
+    }, id, to, length, code),
     // Whether a message with this sender can be downloaded right now.
     download: (from, id) => page.run((from, id) => fetch('/api/files/' + from + '/' + id + '/0').then(response => response.status), from, id),
   });
@@ -194,11 +208,12 @@ for (const android of [false, true]) {
     });
     const id = await ana.sticker(ben.code, webp('Altered'));
     await ana.send(ben.code, 'Next');
-    const [sticker, next] = await until(async () => {
+    const list = await until(async () => {
       const list = await ben.history(ana.code);
       return list.length === 2 && list;
     }, 'both messages');
-    assert.deepEqual([sticker.id, next.text], [id, 'Next']);
+    // The text can overtake the sticker, which is uploaded first.
+    assert.ok(list.some(message => message.id === id) && list.some(({ text }) => text === 'Next'));
     await until(async () => (await messageOf(ben, ana.code, id)).file.gone, 'the sticker to be given up');
     const gone = await messageOf(ben, ana.code, id);
     assert.deepEqual([gone.file.waiting, await ben.file(ana.code, 'them', id)], [undefined, null]);
@@ -372,7 +387,7 @@ test('a message of a kind this version does not know is kept, and files are chec
     let later = 0;
     const receive = payload => store.receive('c', { id: crypto.randomUUID(), key: 'k', at: at + later++, payload }).then(() => {});
     await receive({ type: 'hologram', at });
-    await receive({ type: 'file', kind: 'video', at, file });
+    await receive({ type: 'file', kind: 'hologram', at, file });
     await receive({ type: 'file', kind: 'sticker', at, file: { ...file, size: 1_000_001 } });
     await receive({ type: 'file', kind: 'sticker', at, file: { ...file, mime: 'image/png' } });
     await receive({ type: 'file', kind: 'sticker', at, file: { ...file, key: 'short' } });
@@ -387,7 +402,7 @@ test('a message of a kind this version does not know is kept, and files are chec
 
 
 // Two people who have each other as contacts, with the app itself (not a test harness) open on the other person's chat.
-async function screens() {
+async function screens({ viewport } = {}) {
   const [openAna, openBen] = [await browser.person(), await browser.person()];
   const [setupAna, setupBen] = await Promise.all([openAna(base), openBen(base)]);
   const setup = page => page.run(async () => {
@@ -399,7 +414,7 @@ async function screens() {
   assert.ok(await save(setupAna, benCode, 'Ben'));
   assert.ok(await save(setupBen, anaCode, 'Ana'));
   await Promise.all([setupAna.close(), setupBen.close()]);
-  const [ana, ben] = await Promise.all([openAna(base), openBen(base)]);
+  const [ana, ben] = await Promise.all([openAna(base, { viewport }), openBen(base, { viewport })]);
   const screen = {
     ana, ben, anaCode, benCode,
     // Real images in a person's library, so they can be shown.
@@ -414,6 +429,15 @@ async function screens() {
         await addSticker(new Uint8Array(await blob.arrayBuffer()));
       }
     }, colors),
+    // Picks a file in the conversation's file chooser, from bytes or as a file of zeros of this size.
+    choose: (page, { name, bytes, size, type = '' }) => page.run((name, base64, size, type) => {
+      const data = base64 ? Uint8Array.from(atob(base64), char => char.charCodeAt(0)) : new Uint8Array(size);
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([data], name, { type }));
+      const chooser = document.querySelector('.conversation input[type=file]');
+      chooser.files = transfer.files;
+      chooser.dispatchEvent(new Event('change'));
+    }, name, bytes?.toString('base64'), size, type),
     count: (page, selector) => page.run(selector => document.querySelectorAll(selector).length, selector),
     start: page => until(() => page.run(() => {
       const button = document.querySelector('.conversation-open');
@@ -597,4 +621,611 @@ test('a long chat only reads the files of the rows that are close to being seen'
   await sleep(1000);
   const reads = await ben.run(() => window.reads);
   assert.ok(reads > 0 && reads < 30, reads + ' files were read for 50 rows');
+});
+
+// --- Sound and video ---------------------------------------------------------------------------------------------
+
+// Silent MP3 frames (MPEG 1 layer 3, 128 kbit/s, 44.1 kHz: 417 bytes each) after an ID3 tag that holds a marker.
+const mp3 = (marker, frames = 40) => {
+  const tag = Buffer.alloc(10 + 100);
+  tag.write('ID3\x04\x00\x00', 0, 'latin1');
+  tag.writeUInt8(100, 9);
+  tag.write(marker, 10);
+  const frame = Buffer.alloc(417);
+  frame.set([0xff, 0xfb, 0x90, 0x00]);
+  return Buffer.concat([tag, ...Array(frames).fill(frame)]);
+};
+
+// Real recordings that play, made by the browser from its fake microphone and camera. Made once.
+let recorded;
+const recordings = () => recorded ??= (async () => {
+  const page = await (await browser.person())(base);
+  const record = (constraints, type) => page.run(async (constraints, type) => {
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    const recorder = new MediaRecorder(stream, { mimeType: type });
+    const parts = [];
+    recorder.ondataavailable = event => parts.push(event.data);
+    const stopped = new Promise(resolve => { recorder.onstop = resolve; });
+    recorder.start(200);
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    recorder.stop();
+    await stopped;
+    stream.getTracks().forEach(track => track.stop());
+    const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return btoa(text);
+  }, constraints, type);
+  const [m4a, mp4] = await Promise.all([record({ audio: true }, 'audio/mp4'), record({ video: true, audio: true }, 'video/mp4;codecs=avc1,mp4a.40.2')]);
+  await page.close();
+  return { m4a: Buffer.from(m4a, 'base64'), mp4: Buffer.from(mp4, 'base64') };
+})();
+// What each format is called in a message.
+const formats = async () => {
+  const { m4a, mp4 } = await recordings();
+  const marker = 'Readable-' + randomUUID();
+  return {
+    marker,
+    list: [
+      { kind: 'audio', mime: 'audio/mpeg', name: 'song.mp3', bytes: mp3(marker) },
+      { kind: 'audio', mime: 'audio/mp4', name: 'voice.m4a', bytes: m4a },
+      { kind: 'video', mime: 'video/mp4', name: 'clip.mp4', bytes: mp4 },
+    ],
+  };
+};
+
+// Holds back the first request that the page makes for a part of a file, until it is let go (or the request is cancelled).
+// method is 'PUT' for an upload and 'GET' for a download, and part is the part to hold.
+function hold(method, part) {
+  const load = window.fetch;
+  window.puts = [];
+  window.aborted = false;
+  window.release = () => {};
+  window.reached = new Promise(resolve => {
+    let held = false;
+    window.fetch = async (url, init = {}) => {
+      const match = /^\/api\/files\/(?:[^/]+\/)?[^/]+\/(\d+)$/.exec(String(url));
+      if (match && (init.method ?? 'GET') === method) {
+        if (method === 'PUT') puts.push(Number(match[1]));
+        if (Number(match[1]) === part && !held) {
+          held = true;
+          resolve();
+          await new Promise((letGo, fail) => {
+            window.release = letGo;
+            init.signal?.addEventListener('abort', () => {
+              window.aborted = true;
+              fail(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        }
+      }
+      return load(url, init);
+    };
+  });
+}
+
+// Whether the message is here with a file that has arrived, by the same bytes.
+const arrived = async (page, other, id, bytes) => {
+  const message = await messageOf(page, other, id);
+  return message && !message.file.waiting && !message.file.gone && (await page.file(other, message.from, id))?.equals(bytes);
+};
+
+for (const android of [false, true]) {
+  const where = android ? ' (Android database)' : '';
+
+  test('MP3, M4A and MP4 sent to someone who is away arrive with the same bytes, and the server keeps no copy' + where, { ...options, timeout: 90_000 }, async () => {
+    const { ana, ben, openBen } = await friends(android);
+    await ben.close();
+    const { marker, list } = await formats();
+    const ids = [];
+    for (const { bytes, ...details } of list) ids.push(await ana.attach(ben.code, bytes, details));
+    for (const id of ids) await until(async () => await stateOf(ana, ben.code, id) === 'sent', 'one tick');
+    assert.ok(await serverHolds(ids[0]), 'the files are waiting on the server');
+    assert.ok(!await serverHolds(marker), 'but not readable');
+    if (android) assert.ok(!await ana.run(() => localStorage.getItem('standIn').includes('Readable')), 'the Android database holds no file');
+
+    const benAgain = await openBen();
+    for (const [i, id] of ids.entries()) {
+      const { bytes, ...details } = list[i];
+      await until(() => arrived(benAgain, ana.code, id, bytes), 'the file ' + details.name);
+      const message = await messageOf(benAgain, ana.code, id);
+      assert.deepEqual(message.file, { key: message.file.key, size: bytes.length, ...details });
+      assert.equal(message.text, undefined);
+      assert.equal(await benAgain.download(ana.code, id), 404, 'the server copy is gone');
+      await until(async () => await stateOf(ana, ben.code, id) === 'delivered', 'two ticks');
+      assert.ok((await ana.file(ben.code, 'me', id)).equals(bytes), 'the sender keeps hers');
+    }
+    assert.deepEqual(await benAgain.run(() => chat.store.unread()), { [ana.code]: 3 });
+  });
+}
+
+test('texts to the same person and to others go out while a big file uploads, and finishing the upload sends it', { ...options, timeout: 90_000 }, async () => {
+  const { ana, ben } = await friends();
+  const cleo = await openTab(await browser.person());
+  await ana.save(cleo.code);
+  await cleo.save(ana.code);
+  await cleo.online();
+  await ana.run(hold, 'PUT', 1);
+  const bytes = mp3('Slow', 8400);
+  const id = await ana.attach(ben.code, bytes, { kind: 'audio', mime: 'audio/mpeg', name: 'slow.mp3' });
+  await ana.run(() => window.reached);
+  await ana.send(ben.code, 'Same person');
+  await ana.send(cleo.code, 'Someone else');
+  await until(async () => (await ben.history(ana.code)).length === 1, 'the text to the same person', 50);
+  await until(async () => (await cleo.history(ana.code)).length === 1, 'the text to someone else', 50);
+  assert.equal(await stateOf(ana, ben.code, id), 'queued', 'the file message waits for its file');
+  assert.deepEqual((await ben.history(ana.code)).map(message => message.text), ['Same person']);
+  await ana.run(() => window.release());
+  await until(() => arrived(ben, ana.code, id, bytes), 'the file, sent once its upload was complete');
+  assert.deepEqual((await ben.history(ana.code)).map(message => message.text ?? 'file'), ['Same person', 'file']);
+});
+
+test('a connection lost halfway continues with the missing parts', { ...options, timeout: 90_000 }, async () => {
+  const { ana, ben } = await friends();
+  await ana.run(hold, 'PUT', 2);
+  const bytes = mp3('Halfway', 8400);
+  const id = await ana.attach(ben.code, bytes, { kind: 'audio', mime: 'audio/mpeg', name: 'halfway.mp3' });
+  await ana.run(() => window.reached);
+  await ana.run(() => sockets.at(-1).close());
+  await until(() => arrived(ben, ana.code, id, bytes), 'the file, after reconnecting');
+  const puts = await ana.run(() => window.puts);
+  assert.deepEqual([puts.filter(part => part === 0).length, puts.filter(part => part === 1).length], [1, 1], 'finished parts were not sent again: ' + puts);
+  assert.equal((await ben.history(ana.code)).length, 1);
+});
+
+test('deleting a file while it uploads stops the upload at once and leaves nothing on the server', { ...options, timeout: 90_000 }, async () => {
+  const { ana, ben } = await friends();
+  await ana.run(hold, 'PUT', 1);
+  const bytes = mp3('Cancelled', 8400);
+  const id = await ana.attach(ben.code, bytes, { kind: 'audio', mime: 'audio/mpeg', name: 'cancelled.mp3' });
+  await ana.run(() => window.reached);
+  await ana.act('remove', ben.code, id);
+  await until(() => ana.run(() => window.aborted), 'the request to stop', 30);
+  await until(async () => !(await ana.run(() => chat.store.queued())).length, 'the queue to empty');
+  await sleep(700);
+  assert.deepEqual(await ana.probe(id, ben.code, bytes.length), [0, 1, 2, 3], 'nothing was left on the server');
+  assert.equal((await ben.history(ana.code)).length, 0, 'and nothing was sent');
+  assert.equal(await ana.file(ben.code, 'me', id), null);
+  assert.equal(await ana.run(() => chat.online), true, 'still connected');
+});
+
+test('deleting a file while it downloads leaves nothing behind', { ...options, timeout: 90_000 }, async () => {
+  const { ana, ben } = await friends();
+  await ben.run(hold, 'GET', 1);
+  const bytes = mp3('Dropped', 8400);
+  const id = await ana.attach(ben.code, bytes, { kind: 'audio', mime: 'audio/mpeg', name: 'dropped.mp3' });
+  await ben.run(() => window.reached);
+  await ana.act('remove', ben.code, id);
+  await until(async () => (await messageOf(ben, ana.code, id))?.deleted, 'the delete');
+  await ben.run(() => window.release());
+  await sleep(700);
+  const message = await messageOf(ben, ana.code, id);
+  assert.deepEqual([message.file, await ben.file(ana.code, 'them', id), await ben.download(ana.code, id)], [undefined, null, 404]);
+  assert.equal(await ben.run(() => chat.store.waitingFiles().then(list => list.length)), 0);
+});
+
+test('a download that failed fetches the smallest file first next time', { ...options, timeout: 90_000 }, async () => {
+  const { ana, ben, openBen } = await friends();
+  await ben.run(() => {
+    const load = window.fetch;
+    window.fetch = (url, init) => String(url).startsWith('/api/files/') && !init?.method ? Promise.resolve(new Response('', { status: 503 })) : load(url, init);
+  });
+  const big = await ana.attach(ben.code, mp3('Big', 5000), { kind: 'audio', mime: 'audio/mpeg', name: 'big.mp3' });
+  const small = await ana.attach(ben.code, mp3('Small', 40), { kind: 'audio', mime: 'audio/mpeg', name: 'small.mp3' });
+  await until(async () => (await ben.history(ana.code)).length === 2, 'both messages');
+  await ben.close();
+  const benAgain = await openBen();
+  await until(async () => (await settled(benAgain, ana.code, big)) && (await settled(benAgain, ana.code, small)), 'both files');
+  // The first request for each file, in the order they were made.
+  const order = await benAgain.run(() => performance.getEntriesByType('resource')
+    .map(({ name }) => /\/api\/files\/[^/]+\/([^/]+)\/0$/.exec(name)?.[1]).filter(Boolean));
+  assert.deepEqual(order, [small, big]);
+});
+
+test('a device without room keeps the file waiting and does not fetch it again before the next connection', { ...options, timeout: 90_000 }, async () => {
+  const { ana, ben, openBen } = await friends();
+  await ben.run(() => {
+    const { put } = IDBObjectStore.prototype;
+    window.full = true;
+    IDBObjectStore.prototype.put = function (...details) {
+      if (full && this.name === 'files') throw new DOMException('No room', 'QuotaExceededError');
+      return put.apply(this, details);
+    };
+  });
+  const bytes = mp3('Full', 40);
+  const id = await ana.attach(ben.code, bytes, { kind: 'audio', mime: 'audio/mpeg', name: 'full.mp3' });
+  await until(async () => (await ben.history(ana.code)).length === 1, 'the message');
+  await until(async () => await ben.fileRequests() >= 1, 'the first try');
+  await sleep(1500);
+  assert.equal(await ben.fileRequests(), 1, 'tried once');
+  assert.equal((await messageOf(ben, ana.code, id)).file.waiting, true, 'still waiting');
+  await ben.close();
+  const benAgain = await openBen();
+  await until(() => arrived(benAgain, ana.code, id, bytes), 'the file on the next connection');
+});
+
+test('a file for someone who has not added me back does not hold up others and is not tried in a loop', { ...options, timeout: 90_000 }, async () => {
+  const { ana, ben } = await friends();
+  const dana = await openTab(await browser.person());
+  await ana.save(dana.code);
+  await ana.run(() => {
+    window.starts = 0;
+    const load = window.fetch;
+    window.fetch = (url, init) => {
+      if (init?.method === 'POST' && String(url).startsWith('/api/files/')) starts++;
+      return load(url, init);
+    };
+  });
+  const id = await ana.attach(dana.code, mp3('Refused', 40), { kind: 'audio', mime: 'audio/mpeg', name: 'refused.mp3' });
+  await ana.send(ben.code, 'Hello');
+  await until(async () => (await ben.history(ana.code)).length === 1, 'the message to someone else');
+  await sleep(1500);
+  assert.equal(await stateOf(ana, dana.code, id), 'queued');
+  assert.equal(await ana.run(() => window.starts), 1, 'one try, not a loop');
+  assert.equal((await ana.run(code => chat.store.contact(code), dana.code)).blocked, 'not-mutual');
+  assert.equal(await ana.run(() => chat.online), true);
+  // Once she adds me, it goes at once instead of after five minutes.
+  await dana.save(ana.code);
+  await until(() => settled(dana, ana.code, id), 'the file, once I was added');
+});
+
+test('a server that keeps saying the file is missing is asked three times, then left alone', { ...options, timeout: 90_000 }, async () => {
+  const { ana, ben } = await friends();
+  await ana.run(() => {
+    window.starts = 0;
+    const load = window.fetch;
+    // The parts never reach the server, so it can't have the whole file.
+    window.fetch = (url, init) => {
+      if (init?.method === 'POST' && String(url).startsWith('/api/files/')) starts++;
+      return init?.method === 'PUT' && String(url).startsWith('/api/files/') ? Promise.resolve(new Response('', { status: 200 })) : load(url, init);
+    };
+  });
+  const id = await ana.attach(ben.code, mp3('Lost', 40), { kind: 'audio', mime: 'audio/mpeg', name: 'lost.mp3' });
+  await until(async () => await ana.run(() => window.starts) >= 3, 'three tries');
+  await sleep(1500);
+  assert.equal(await ana.run(() => window.starts), 3, 'then it stopped');
+  assert.equal(await stateOf(ana, ben.code, id), 'queued');
+  await ana.send(ben.code, 'Still works');
+  await until(async () => (await ben.history(ana.code)).length === 1, 'a text to the same person');
+  assert.equal(await ana.run(() => chat.online), true);
+});
+
+test('sound and video are checked strictly', options, async () => {
+  const page = await openTab(await browser.person());
+  await page.run(() => chat.sync.stop());
+  const results = await page.run(async () => {
+    const { store } = chat;
+    const at = Date.now();
+    const key = 'A'.repeat(43);
+    const audio = { key, size: 100, mime: 'audio/mpeg', name: 'song.mp3' };
+    let later = 0;
+    const receive = payload => store.receive('c', { id: crypto.randomUUID(), key: 'k', at: at + later++, payload }).then(() => {});
+    await receive({ type: 'file', kind: 'audio', at, file: audio });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...audio, mime: 'audio/mp4' } });
+    await receive({ type: 'file', kind: 'video', at, file: { ...audio, mime: 'video/mp4', size: 10_000_000 } });
+    await receive({ type: 'file', kind: 'video', at, file: { ...audio, mime: 'audio/mpeg' } });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...audio, mime: 'video/mp4' } });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...audio, size: 10_000_001 } });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...audio, name: '' } });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...audio, name: 'x'.repeat(121) } });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...audio, name: 'line\nbreak' } });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...audio, name: 5 } });
+    await receive({ type: 'file', kind: 'audio', at, file: { key, size: 100, mime: 'audio/mpeg' } });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...audio, extra: 1 } });
+    await receive({ type: 'file', kind: 'sticker', at, file: { key, size: 100, mime: 'image/webp', name: 'sticker.webp' } });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...audio, name: 'x'.repeat(120) } });
+    const history = await store.history('c');
+    return history.filter(({ kind }) => kind !== 'key-changed').map(({ kind, file }) => kind ?? (file && 'file'));
+  });
+  assert.deepEqual(results, ['file', 'file', 'file', ...Array(10).fill('unreadable'), 'file']);
+});
+
+// Counts the blob: addresses that are in use on a page.
+const trackUrls = page => page.run(() => {
+  const live = window.live = new Set();
+  const { createObjectURL, revokeObjectURL } = URL;
+  URL.createObjectURL = blob => { const url = createObjectURL.call(URL, blob); live.add(url); return url; };
+  URL.revokeObjectURL = url => { live.delete(url); revokeObjectURL.call(URL, url); };
+});
+const liveUrls = page => page.run(() => window.live.size);
+const errorText = page => page.run(() => {
+  const error = document.querySelector('.conversation [role="alert"]');
+  return error.hidden ? '' : error.textContent;
+});
+// The players on the screen, with what they play and whether they have loaded.
+const players = page => page.run(() => [...document.querySelectorAll('.conversation .chat-media')].map(player => ({
+  tag: player.tagName, loaded: player.readyState >= 1 && !player.error, label: player.getAttribute('aria-label'),
+  controls: player.controls, preload: player.preload, inline: player.playsInline,
+  name: player.closest('article').querySelector('.chat-media-name').textContent,
+})));
+const footer = (page, selector) => page.run(selector => [...document.querySelector(selector).querySelectorAll('footer button')].map(button => button.textContent), selector);
+
+test('the conversation screen sends sound and video, shows a player on both screens, and says no to what does not fit', { ...options, timeout: 150_000 }, async () => {
+  const { ana, ben, start, connected, choose, write, act, count } = await screens();
+  const { list: [song, voice, clip] } = await formats();
+  await Promise.all([trackUrls(ana), trackUrls(ben)]);
+  await Promise.all([start(ana), start(ben)]);
+  await Promise.all([connected(ana), connected(ben)]);
+
+  const button = await ana.run(() => {
+    const attach = document.querySelector('.conversation .media-attach');
+    const { width, height } = attach.getBoundingClientRect();
+    return [width, height, attach.getAttribute('aria-label'), attach.disabled, attach.previousElementSibling.className];
+  });
+  assert.ok(button[0] >= 44 && button[1] >= 44, 'at least 44 px');
+  assert.deepEqual(button.slice(2), ['Send music or video', false, 'sticker-toggle'], 'a button next to the sticker button');
+
+  // What doesn't fit says so, and nothing is queued.
+  await choose(ana, { name: 'big.mp3', size: 10_000_001, type: 'audio/mpeg' });
+  await until(async () => await errorText(ana) === 'Files in saved chat can be up to 10 MB.', 'the size text');
+  await choose(ana, { name: 'notes.mp3', size: 3000, type: 'audio/mpeg' });
+  await until(async () => await errorText(ana) === 'Choose an MP3, M4A or MP4 file.', 'the type text');
+  await ana.run(() => {
+    const { put } = IDBObjectStore.prototype;
+    window.full = true;
+    IDBObjectStore.prototype.put = function (...details) {
+      if (full && this.name === 'files') throw new DOMException('No room', 'QuotaExceededError');
+      return put.apply(this, details);
+    };
+  });
+  await choose(ana, { name: song.name, bytes: song.bytes, type: song.mime });
+  await until(async () => await errorText(ana) === 'There is not enough space on this device.', 'the space text');
+  await ana.run(() => { window.full = false; });
+  assert.equal(await count(ana, '.conversation .chat-message'), 0, 'nothing is on the screen');
+  assert.equal(await ana.run(async () => {
+    const { openChatStore } = await import('/chat-store.js');
+    const store = await openChatStore();
+    const queued = await store.queued();
+    store.close();
+    return queued.length;
+  }), 0, 'and nothing is queued');
+
+  // The text being written stays, and a file is sent at once.
+  await ana.run(() => {
+    const input = document.querySelector('.conversation textarea');
+    input.value = 'keep me';
+    input.dispatchEvent(new Event('input'));
+  });
+  for (const [i, { bytes, mime, name }] of [song, clip].entries()) {
+    await choose(ana, { name, bytes, type: mime });
+    await until(async () => (await players(ana)).length === i + 1 && (await players(ben)).length === i + 1, 'the players');
+  }
+  assert.equal(await errorText(ana), '');
+  assert.equal(await ana.run(() => document.querySelector('.conversation textarea').value), 'keep me');
+  await until(async () => [...await players(ana), ...await players(ben)].every(player => player.loaded), 'the files to load');
+  for (const screen of [ana, ben]) {
+    assert.deepEqual((await players(screen)).map(({ loaded, ...rest }) => rest), [
+      { tag: 'AUDIO', label: 'song.mp3', controls: true, preload: 'metadata', inline: true, name: '🎵 song.mp3' },
+      { tag: 'VIDEO', label: 'clip.mp4', controls: true, preload: 'metadata', inline: true, name: '🎬 clip.mp4' },
+    ]);
+  }
+  await until(() => ana.run(() => [...document.querySelectorAll('.conversation-receipt')].every(receipt => receipt.dataset.state === 'read')), 'read ticks');
+  assert.deepEqual(await footer(ana, '.conversation article:last-child'), ['Reply', 'Delete']);
+  assert.deepEqual(await footer(ben, '.conversation article:last-child'), ['Reply']);
+
+  // Only one plays at a time, and tapping the controls does not do what the row does.
+  const result = await ben.run(async () => {
+    const [first, second] = document.querySelectorAll('.conversation .chat-media');
+    first.muted = second.muted = true;
+    await first.play();
+    await second.play();
+    const textarea = document.querySelector('.conversation textarea');
+    textarea.focus();
+    first.click();
+    return [first.paused, second.paused, document.activeElement === textarea];
+  });
+  assert.deepEqual(result, [true, false, true]);
+
+  // A quote shows the name, and a file can answer a reply.
+  await act(ben, 'Reply');
+  assert.equal(await ben.run(() => document.querySelector('.conversation form blockquote').textContent), '🎬 clip.mp4');
+  await ben.run(() => { document.querySelector('.conversation textarea').value = 'still writing'; });
+  await choose(ben, { name: voice.name, bytes: voice.bytes, type: voice.mime });
+  await until(async () => (await players(ana)).length === 3, 'the answer');
+  assert.equal(await ana.run(() => document.querySelector('.conversation article:last-child blockquote').textContent), '🎬 clip.mp4');
+  assert.equal(await ben.run(() => document.querySelector('.conversation form').firstElementChild.children.length), 0, 'the reply was used up');
+  assert.equal(await ben.run(() => document.querySelector('.conversation textarea').value), 'still writing');
+
+  // Editing is for text, and a file has no use for the button then.
+  await write(ana, 'Hello');
+  await until(() => ana.run(() => document.querySelector('.conversation-log').textContent.includes('Hello')), 'the text');
+  await act(ana, 'Edit');
+  assert.deepEqual(await ana.run(() => [document.querySelector('.conversation .media-attach').disabled, document.querySelector('.conversation .sticker-toggle').disabled]), [true, true]);
+  await ana.run(() => [...document.querySelectorAll('.conversation form button')].find(item => item.textContent === 'Cancel editing').click());
+  assert.equal(await ana.run(() => document.querySelector('.conversation .media-attach').disabled), false);
+
+  // A file that can't be played says so, and the row has actions for the keyboard.
+  const broken = Buffer.concat([Buffer.from('ID3'), randomBytes(2000)]);
+  await choose(ana, { name: 'broken.mp3', bytes: broken, type: 'audio/mpeg' });
+  await until(async () => {
+    const notes = await Promise.all([ana, ben].map(page => page.run(() => document.querySelector('.conversation article:last-child .chat-media-status')?.textContent)));
+    return notes.every(note => note === 'This device can’t play this file.') && notes;
+  }, 'the text about a file that does not play');
+  const row = await ben.run(() => {
+    const article = document.querySelector('.conversation article:last-child');
+    article.focus();
+    const reply = article.querySelector('footer button');
+    const { height } = reply.getBoundingClientRect();
+    return [article.tabIndex, article.querySelector('audio').getAttribute('aria-label'), height];
+  });
+  assert.deepEqual(row.slice(0, 2), [0, 'broken.mp3']);
+  assert.ok(row[2] >= 44, 'the buttons are big enough');
+
+  // Deleting takes the file from the other screen too, and nothing is left on either.
+  await ana.run(() => { window.confirm = () => true; });
+  await ana.run(() => [...document.querySelectorAll('.conversation .chat-file.from-self')].at(-1).querySelector('footer').querySelectorAll('button')[1].click());
+  await until(() => ben.run(() => document.querySelectorAll('.conversation article.deleted').length === 1), 'the delete');
+  assert.equal(await count(ben, '.conversation .chat-media'), 3);
+  for (const screen of [ana, ben]) await screen.run(() => document.querySelector('.conversation header button:last-child').click());
+  assert.deepEqual([await liveUrls(ana), await liveUrls(ben)], [0, 0], 'no blob address is left after closing');
+});
+
+test('a player that is playing keeps playing while ticks, progress, new messages, a retry and a new order change the screen', { ...options, timeout: 150_000 }, async () => {
+  const { ana, benCode, ben, start, connected, choose, write } = await screens();
+  const { list: [, , clip] } = await formats();
+  // Ben needs to have been online once, or nothing can be sent to him.
+  await start(ben);
+  await connected(ben);
+  await ben.close();
+  await trackUrls(ana);
+  await start(ana);
+  await connected(ana);
+  await ana.run(hold, 'PUT', 0);
+  await choose(ana, { name: clip.name, bytes: clip.bytes, type: clip.mime });
+  await ana.run(() => window.reached);
+  await until(async () => (await players(ana))[0]?.loaded, 'the player');
+  await until(() => ana.run(() => document.querySelector('.conversation .chat-media-status')?.textContent === 'Sending… 0%'), 'the progress');
+  await ana.run(() => {
+    const player = document.querySelector('.conversation .chat-media');
+    player.dataset.mark = 'same';
+    player.muted = player.loop = true;
+    window.events = [];
+    for (const name of ['pause', 'emptied', 'loadstart', 'abort', 'error']) player.addEventListener(name, () => events.push(name));
+    return player.play();
+  });
+  await until(() => ana.run(() => document.querySelector('.conversation .chat-media').currentTime > 0.3), 'playing');
+  const intact = async what => assert.deepEqual(await ana.run(() => {
+    const player = document.querySelector('.conversation .chat-media');
+    return [player.dataset.mark, player.paused, window.events.join(), player.isConnected, document.querySelectorAll('.conversation .chat-media').length];
+  }), ['same', false, '', true, 1], what);
+  const ticks = () => ana.run(() => [...document.querySelectorAll('.conversation article')].map(article => article.querySelector('.conversation-receipt')?.dataset.state));
+  const order = () => ana.run(() => [...document.querySelectorAll('.conversation .chat-message')].map(article => article.classList.contains('chat-file') ? 'file' : article.querySelector('div').textContent));
+
+  // A text goes out while the file uploads, and then the file is sent, with a later time than the text.
+  await write(ana, 'First');
+  await until(async () => (await ticks()).join() === 'queued,sent', 'the text to go out');
+  assert.deepEqual(await order(), ['file', 'First']);
+  await intact('a new message');
+  await ana.run(() => window.release());
+  await until(async () => (await order()).join() === 'First,file' && (await ticks()).join() === 'sent,sent', 'the file to be sent, after the text');
+  await intact('a tick and a new order');
+  assert.equal(await ana.run(() => document.querySelector('.conversation .chat-media-status').hidden), true, 'the progress went away');
+
+  // The server could not keep it: Retry shows, and the player is still there.
+  await ana.run(async code => {
+    const { openChatStore } = await import('/chat-store.js');
+    const store = await openChatStore();
+    const message = (await store.history(code)).find(({ file }) => file);
+    const { devices } = await store.contact(code);
+    await store.receipts([{ id: message.id, to: code, device: devices.at(-1).id, state: 'expired' }]);
+    store.close();
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, benCode);
+  await until(async () => (await footer(ana, '.conversation .chat-file')).includes('Retry'), 'the Retry button');
+  assert.equal((await ticks()).join(), 'sent,expired');
+  await intact('Retry showing');
+  await ana.run(() => [...document.querySelectorAll('.conversation .chat-file footer button')].find(item => item.textContent === 'Retry').click());
+  await until(async () => (await ticks()).join() === 'sent,sent' && !(await footer(ana, '.conversation .chat-file')).includes('Retry'), 'sent again, and no Retry');
+  await write(ana, 'Third');
+  await until(async () => (await ticks()).length === 3, 'a third message');
+  await intact('everything together');
+  assert.equal(await liveUrls(ana), 1, 'one address in use, for the one player');
+});
+
+test('a file that is downloading shows its progress in place, without refreshing the screen or writing for each part', { ...options, timeout: 150_000 }, async () => {
+  const { ana, ben, start, connected, choose } = await screens();
+  await Promise.all([start(ana), start(ben)]);
+  await Promise.all([connected(ana), connected(ben)]);
+  await ben.run(hold, 'GET', 1);
+  await ben.run(() => {
+    window.writes = 0;
+    window.rows = 0;
+    const { put } = IDBObjectStore.prototype;
+    IDBObjectStore.prototype.put = function (...details) {
+      if (this.name === 'messages') writes++;
+      return put.apply(this, details);
+    };
+  });
+  const bytes = mp3('Progress', 8400);
+  await choose(ana, { name: 'long.mp3', bytes, type: 'audio/mpeg' });
+  await ben.run(() => window.reached);
+  const note = () => ben.run(() => document.querySelector('.conversation .chat-file .chat-media-status')?.textContent);
+  await until(async () => await note() === 'Receiving… 25%', 'the progress');
+  await until(() => ana.run(() => /^Sending… \d+%$/.test(document.querySelector('.conversation .chat-media-status')?.textContent ?? '') || document.querySelector('.conversation .chat-media-status')?.hidden), 'the sender\'s text');
+  await ben.run(() => {
+    document.querySelector('.conversation .chat-file').dataset.mark = 'same';
+    new MutationObserver(list => { rows += list.length; }).observe(document.querySelector('.conversation-log'), { childList: true });
+    window.writes = 0;
+    window.release();
+  });
+  await until(async () => (await players(ben))[0]?.loaded, 'the player');
+  assert.deepEqual(await ben.run(() => [document.querySelector('.conversation .chat-file').dataset.mark, window.rows, window.writes <= 2,
+    document.querySelector('.conversation .chat-media-status').hidden]), ['same', 0, true, true]);
+});
+
+test('a row fits a 375 px screen, with a name of 120 characters', { ...options, timeout: 120_000 }, async () => {
+  const { ana, ben, start, connected, choose } = await screens({ viewport: { width: 375, height: 700 } });
+  const { list: [song] } = await formats();
+  await Promise.all([start(ana), start(ben)]);
+  await Promise.all([connected(ana), connected(ben)]);
+  const name = 'n'.repeat(116) + '.mp3';
+  assert.equal(name.length, 120);
+  await choose(ana, { name, bytes: song.bytes, type: song.mime });
+  await until(async () => (await players(ana)).length === 1 && (await players(ben)).length === 1, 'the players');
+  for (const screen of [ana, ben]) {
+    const fits = await screen.run(() => {
+      const log = document.querySelector('.conversation-log');
+      const dialog = document.querySelector('.conversation');
+      const { right } = log.getBoundingClientRect();
+      const article = document.querySelector('.conversation .chat-file').getBoundingClientRect();
+      const player = document.querySelector('.conversation .chat-media').getBoundingClientRect();
+      return [log.scrollWidth <= log.clientWidth, dialog.scrollWidth <= dialog.clientWidth,
+        document.documentElement.scrollWidth <= innerWidth, article.right <= right, player.right <= right, innerWidth,
+        document.querySelector('.conversation .chat-media-name').textContent.includes(name)];
+    });
+    assert.deepEqual(fits, [true, true, true, true, true, 375, true]);
+  }
+});
+
+test('a file and a sticker sent in a call show up for both people', { ...options, timeout: 150_000 }, async () => {
+  const [openHost, openGuest] = [await browser.person(), await browser.person()];
+  const host = await openHost(base, { init: () => {
+    const load = window.fetch;
+    window.fetch = async (url, init) => {
+      const response = await load(url, init);
+      if (url === '/api/rooms' && init?.method === 'POST') response.clone().json().then(({ id }) => { window.room = id; });
+      return response;
+    };
+  } });
+  await host.run(() => document.querySelector('#start').click());
+  const room = await until(() => host.run(() => window.room), 'the room');
+  const guest = await openGuest(base + '/?room=' + room);
+  await guest.run(() => document.querySelector('#start').click());
+  const status = page => page.run(() => document.querySelector('#status').textContent);
+  await until(async () => await status(host) === 'In call' && await status(guest) === 'In call', 'the call');
+  for (const page of [host, guest]) {
+    await until(() => page.run(() => !document.querySelector('#media-attach').disabled), 'the chat');
+    await page.run(() => document.querySelector('#chat-toggle').click());
+  }
+  await sleep(1000);
+
+  // A song, from a file chosen in the call.
+  const { list: [song] } = await formats();
+  await host.run((base64, name) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.from(atob(base64), char => char.charCodeAt(0))], name, { type: 'audio/mpeg' }));
+    const chooser = document.querySelector('#media-file');
+    chooser.files = transfer.files;
+    chooser.dispatchEvent(new Event('change'));
+  }, song.bytes.toString('base64'), song.name);
+  const loaded = page => page.run(() => [...document.querySelectorAll('#chat-messages audio.chat-media')].filter(player => player.readyState >= 1 && !player.error).length);
+  await until(async () => await loaded(host) === 1 && await loaded(guest) === 1, 'the player on both sides');
+  assert.equal(await guest.run(() => document.querySelector('#chat-messages .chat-media-name').textContent), '🎵 song.mp3');
+
+  // A sticker, from the host's library.
+  await host.run(async () => {
+    const { addSticker } = await import('/stickers.js');
+    const canvas = Object.assign(document.createElement('canvas'), { width: 40, height: 40 });
+    canvas.getContext('2d').fillRect(0, 0, 40, 40);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp'));
+    await addSticker(new Uint8Array(await blob.arrayBuffer()));
+    document.querySelector('#sticker-toggle').click();
+  });
+  await until(() => host.run(() => {
+    const button = document.querySelector('#sticker-grid button');
+    button?.click();
+    return Boolean(button);
+  }), 'the sticker picker');
+  const stickers = page => page.run(() => [...document.querySelectorAll('#chat-messages .chat-sticker')].filter(image => image.complete && image.naturalWidth > 0).length);
+  await until(async () => await stickers(host) === 1 && await stickers(guest) === 1, 'the sticker on both sides');
 });

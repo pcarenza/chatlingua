@@ -15,9 +15,10 @@ const partTag = 16;
 // What the server can say about a file that decides what happens to the message.
 const uploadProblems = ['not-contact', 'not-mutual', 'full', 'invalid'];
 
-// profile is my contact code. onChange(code) runs when a chat changed, onStatus(online) when the connection does, and
-// onCalls() when a call started or stopped ringing.
-export function createChatSync({ store, profile, onChange = () => {}, onStatus = () => {}, onCalls = () => {} }) {
+// profile is my contact code. onChange(code) runs when a chat changed, onStatus(online) when the connection does,
+// onCalls() when a call started or stopped ringing, and onProgress(code, id, percent) while a file is on its way. Progress
+// is only told to the screen, never saved, and percent is undefined once there is nothing to show.
+export function createChatSync({ store, profile, onChange = () => {}, onStatus = () => {}, onCalls = () => {}, onProgress = () => {} }) {
   const stopping = new AbortController();
   const { signal } = stopping;
   // Every tab can write messages, but only the one holding the lock sends and receives.
@@ -63,6 +64,10 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     onChange(chat);
     if (!signal.aborted) channel.postMessage({ changed: chat });
   };
+  const progress = (chat, id, percent) => {
+    onProgress(chat, id, percent);
+    if (!signal.aborted) channel.postMessage({ progress: { chat, id, percent } });
+  };
   const push = () => {
     if (link) link.push(); else if (!signal.aborted) channel.postMessage({ push: true });
   };
@@ -75,6 +80,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
       if (data.askShown) onVisibility();
     }
     if (data.changed) onChange(data.changed);
+    if (data.progress) onProgress(data.progress.chat, data.progress.id, data.progress.percent);
     if (data.push) link?.push();
   };
 
@@ -144,35 +150,113 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     const answer = (name, value) => waiting.get(name)?.resolve(value);
 
     // Uploads the parts of a file that the server is missing. Returns undefined when it is all there, { cancelled } if the
-    // message was deleted meanwhile, or { code } for why it can't be done.
-    async function upload({ seq, id, chat, file: { key, size } }) {
+    // message was deleted meanwhile, or { code } for why it can't be done. Aborting stop ends the part being sent.
+    async function upload({ seq, id, chat, file: { key, size } }, stop) {
       const data = await store.file(chat, 'me', id);
       if (data?.length !== size) return await store.pending(seq) ? { code: 'invalid' } : { cancelled: true };
       const parts = Math.ceil(size / filePart);
-      const send = (path, init) => fetch('/api/files/' + path, { ...init, signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(60_000)]) });
+      const send = (path, init, ...cancel) => fetch('/api/files/' + path, { ...init, signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(60_000), ...cancel]) });
       const problem = async response => {
         const { code } = await response.json().catch(() => ({}));
         return { code: uploadProblems.includes(code) ? code : 'upload' };
       };
       const start = await send(id, { method: 'POST', body: JSON.stringify({ to: chat, size: size + parts * partTag, parts }) });
       if (!start.ok) return problem(start);
-      for (const part of (await start.json()).missing) {
+      const { missing } = await start.json();
+      let done = parts - missing.length;
+      progress(chat, id, Math.floor(done / parts * 100));
+      for (const part of missing) {
         if (!await store.pending(seq)) {
           forget(profile, id);
           return { cancelled: true };
         }
         const bytes = await encryptPart(data.subarray(part * filePart, (part + 1) * filePart), { key, id, part, parts });
-        const saved = await send(id + '/' + part, { method: 'PUT', body: bytes });
+        const saved = await send(id + '/' + part, { method: 'PUT', body: bytes }, stop.signal);
         // Gone from the server: deleted by the user meanwhile, or it ran out of time.
         if (saved.status === 404 && !await store.pending(seq)) return { cancelled: true };
         if (!saved.ok) return problem(saved);
+        progress(chat, id, Math.floor(++done / parts * 100));
       }
     }
 
-    // Returns undefined once the server has it, or the reason it can't be sent.
+    // Files are uploaded one at a time, in the order they were queued and apart from the messages. Texts go out meanwhile,
+    // and a message about a file is sent once the file is all there. A file that can't be uploaded is tried again later.
+    const uploaded = new Set();
+    const failedUploads = new Set();
+    const blockedUploads = new Set();
+    const missingAnswers = new Map();
+    let uploadRunning = false;
+    let uploadAgain = false;
+    let uploadRetry;
+    // The file being uploaded.
+    let current;
+    const uploadLater = () => {
+      uploadRetry ??= later(() => {
+        uploadRetry = undefined;
+        failedUploads.clear();
+        blockedUploads.clear();
+        uploadFiles();
+      }, blockedRetry);
+    };
+    async function uploadFiles() {
+      uploadAgain = true;
+      if (uploadRunning) {
+        // A file that was deleted meanwhile stops at once.
+        const running = current;
+        if (running) store.pending(running.seq).then(pending => { if (!pending) running.stop.abort(); }).catch(() => {});
+        return;
+      }
+      uploadRunning = true;
+      try {
+        while (!over) {
+          uploadAgain = false;
+          const item = (await store.queued()).find(({ id, chat, payload }) => payload.type === 'file' &&
+            !uploaded.has(id) && !failedUploads.has(id) && !blockedUploads.has(chat));
+          if (!item) {
+            if (uploadAgain) continue;
+            break;
+          }
+          const { seq, id, chat } = item;
+          current = { seq, stop: new AbortController() };
+          // A failed upload must not end the connection, or the same file would hold up everyone's messages each time.
+          const problem = await upload({ seq, id, chat, file: item.payload.file }, current.stop).catch(async error => {
+            if (over) throw error;
+            if (await store.pending(seq)) return { code: 'upload' };
+            forget(profile, id);
+            return { cancelled: true };
+          });
+          current = undefined;
+          if (!problem) {
+            uploaded.add(id);
+            sendQueue();
+            continue;
+          }
+          progress(chat, id, undefined);
+          if (problem.code === 'invalid') {
+            await store.failed(id);
+            changed(chat);
+          } else if (['not-contact', 'not-mutual', 'full'].includes(problem.code)) {
+            blockedUploads.add(chat);
+            uploadLater();
+            await store.setBlocked(chat, problem.code);
+            changed(chat);
+          } else if (!problem.cancelled) {
+            failedUploads.add(id);
+            uploadLater();
+          }
+        }
+      } catch {
+        end();
+      } finally {
+        uploadRunning = false;
+        current = undefined;
+      }
+    }
+
+    // Returns undefined once the server has it, or the reason it can't be sent. A message about a file is only sent once
+    // the file is uploaded.
     async function sendItem({ seq, id, chat, payload: queued }) {
       let devices = (await store.contact(chat))?.devices ?? [];
-      let missing = false;
       for (let attempt = 0; attempt < 3; attempt++) {
         if (!devices.length) {
           const reply = await ask('keys:' + chat, 'keys', { profile: chat });
@@ -182,15 +266,6 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
         }
         // The server allows one device per person for now.
         const { id: device, key } = devices.at(-1);
-        // The message points to the file, so it has to be there first.
-        if (queued.type === 'file') {
-          // A failed upload must not end the connection, or the same file would hold up everyone's messages each time.
-          const problem = await upload({ seq, id, chat, file: queued.file }).catch(error => {
-            if (over) throw error;
-            return { code: 'upload' };
-          });
-          if (problem?.code) return problem;
-        }
         const payload = await store.startSending(seq, device);
         if (!payload) {
           if (queued.type === 'file') forget(profile, id);
@@ -202,14 +277,10 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
         // A new sticker is a message like any other, so it makes a notification. Edits and deletes don't.
         const reply = await ask('send:' + id, 'send', { id, to: chat, device, body,
           ...payload.type === 'file' ? { file: true } : payload.type !== 'text' && { quiet: true } });
-        if (reply.code === 'file-missing') {
-          missing = true;
-          continue;
-        }
         if (reply.code !== 'device-changed') return reply.code ? reply : undefined;
         devices = reply.devices;
       }
-      return { code: missing ? 'upload' : 'no-device' };
+      return { code: 'no-device' };
     }
 
     // One message at a time, so they arrive in order. A contact who can't be messaged doesn't hold up the others.
@@ -229,7 +300,8 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
         while (!over) {
           if (again) skipped.clear();
           again = false;
-          const item = (await store.queued()).find(({ chat }) => !skipped.has(chat));
+          const item = (await store.queued()).find(({ id, chat, payload }) =>
+            !skipped.has(chat) && (payload.type !== 'file' || uploaded.has(id)));
           if (!item) {
             if (again) continue;
             break;
@@ -239,7 +311,22 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
             sendLater(problem.retry);
             return;
           }
+          if (problem?.code === 'file-missing') {
+            // Upload it again, but not forever.
+            uploaded.delete(item.id);
+            const times = (missingAnswers.get(item.id) ?? 0) + 1;
+            if (times < 3) missingAnswers.set(item.id, times);
+            else {
+              missingAnswers.delete(item.id);
+              failedUploads.add(item.id);
+              uploadLater();
+            }
+            uploadFiles();
+            continue;
+          }
           if (!problem) {
+            // If it has to be sent again, the server may no longer have the file.
+            uploaded.delete(item.id);
             if ((await store.contact(item.chat))?.blocked) await store.setBlocked(item.chat, undefined);
           } else if (problem.code === 'invalid' || problem.code === 'too-long') {
             await store.failed(item.id);
@@ -260,15 +347,22 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
 
     // Files are fetched one at a time in the background, so they never hold up messages. A failure is tried again later.
     const downloads = new Map();
+    // Files the device had no room for, which are not fetched again until the next connection.
+    const noRoom = new Set();
     let downloading = false;
-    async function fetchFile({ chat, id, file, stop }) {
+    // Returns true if a smaller file came meanwhile and should go first. This one carries on where it stopped.
+    async function fetchFile(item) {
+      const { chat, id, file, stop } = item;
       const parts = Math.ceil(file.size / filePart);
-      const data = new Uint8Array(file.size);
       const gone = async () => {
         await store.fileGone(chat, id);
         changed(chat);
       };
-      for (let part = 0; part < parts; part++) {
+      item.data ??= new Uint8Array(file.size);
+      item.part ??= 0;
+      while (item.part < parts) {
+        const { part } = item;
+        if ([...downloads.values()].some(other => other.file.size < file.size)) return true;
         const response = await fetch('/api/files/' + chat + '/' + id + '/' + part,
           { signal: AbortSignal.any([stopped.signal, stop.signal, AbortSignal.timeout(60_000)]) });
         if (response.status === 404) return gone();
@@ -284,20 +378,30 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
           forget(chat, id);
           return gone();
         }
-        data.set(plain, part * filePart);
+        item.data.set(plain, part * filePart);
+        item.part++;
+        progress(chat, id, Math.floor(item.part / parts * 100));
       }
       // The sender's copy is no use now. If it can't be deleted, it expires.
-      if (await store.saveFile(chat, id, data)) forget(chat, id);
+      if (await store.saveFile(chat, id, item.data)) forget(chat, id);
       changed(chat);
     }
     async function runDownloads() {
       if (downloading) return;
       downloading = true;
       try {
-        // Files added meanwhile are visited too.
-        for (const [name, item] of downloads) {
-          if (over) break;
-          try { await fetchFile(item); } catch { /* the next connection or the timer tries again */ }
+        // Files that were added in the same moment are all there to choose from.
+        await Promise.resolve();
+        // The smallest first, so a big file doesn't keep small ones waiting. Files added meanwhile are visited too.
+        while (!over && downloads.size) {
+          const [name, item] = [...downloads].reduce((best, next) => (next[1].file.size < best[1].file.size ? next : best));
+          try {
+            if (await fetchFile(item)) continue;
+          } catch (error) {
+            // Otherwise the next connection or the timer tries again.
+            if (error?.name === 'QuotaExceededError') noRoom.add(name);
+          }
+          progress(item.chat, item.id, undefined);
           downloads.delete(name);
         }
       } finally {
@@ -305,7 +409,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
       }
     }
     function download(chat, id, file) {
-      if (over || downloads.has(chat + '/' + id)) return;
+      if (over || noRoom.has(chat + '/' + id) || downloads.has(chat + '/' + id)) return;
       downloads.set(chat + '/' + id, { chat, id, file, stop: new AbortController() });
       runDownloads();
     }
@@ -355,12 +459,21 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
       async keys({ profile: code, devices }) {
         await store.setDevices(code, devices);
         changed(code);
-        if (waiting.has('keys:' + code)) answer('keys:' + code, { devices }); else sendQueue();
+        if (waiting.has('keys:' + code)) answer('keys:' + code, { devices });
+        else {
+          // They may have just added me, so a refused file can go now.
+          blockedUploads.delete(code);
+          sendQueue();
+          uploadFiles();
+        }
       },
       async receipts({ receipts }) {
         for (const chat of await store.receipts(receipts)) changed(chat);
         tell('receipts-saved', { receipts });
-        if (receipts.some(({ state }) => state === 'resend')) sendQueue();
+        if (receipts.some(({ state }) => state === 'resend')) {
+          sendQueue();
+          uploadFiles();
+        }
       },
       calls() {
         onCalls();
@@ -411,6 +524,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
       push() {
         if (!ready) return;
         sendQueue();
+        uploadFiles();
         sendRead().catch(() => end());
       },
     };

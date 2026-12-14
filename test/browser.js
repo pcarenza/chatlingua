@@ -12,7 +12,7 @@ export const browserPath = [process.env.CHROME_PATH, 'C:/Program Files/Google/Ch
 export async function launch() {
   const folder = await mkdtemp(join(tmpdir(), 'chatlingua-test-'));
   const child = spawn(browserPath, ['--headless=new', '--remote-debugging-port=0', '--no-first-run',
-    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--user-data-dir=' + folder, 'about:blank'],
+    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--user-data-dir=' + folder, 'about:blank'],
     { stdio: ['ignore', 'ignore', 'pipe'] });
   const exited = new Promise(resolve => child.once('exit', resolve));
   const address = await new Promise((resolve, reject) => {

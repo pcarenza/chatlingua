@@ -3,6 +3,7 @@ import { addSticker, clearStickers, countStickers, showStickers, stickerMaxBytes
 import { browserTranslator, serverTranslator, translateText } from './translation.js';
 import { androidRecognition, androidStickerImport, androidTranslator, androidVoice } from './android-bridge.js';
 import { localizeInterface } from './i18n.js';
+import { mediaFormat, mediaLabel, mediaTypes } from './media.js';
 import { createRinger } from './ringer.js';
 import { FILTERS, createFilterPipeline, defaultIntensity } from './video-filters.js';
 import { EMOJIS, FACE_EFFECTS, defaultEmoji, faceModelLoaded, loadFaceModel } from './face-effects.js';
@@ -1603,18 +1604,7 @@ async function forwardSticker(record) {
 // doesn't hold up captions and chat ----
 const mediaMaxBytes = 50_000_000;
 const mediaChunkBytes = 16_384;
-const mediaTypes = { mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'video/mp4' };
-const mediaLabel = media => (media.format === 'mp4' ? '🎬 ' : '🎵 ') + media.name;
 let mediaSending = false;
-
-// Looks at the file's first bytes, because phones often report the wrong type.
-async function mediaFormat(file) {
-  const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
-  const text = String.fromCharCode(...bytes);
-  if (text.startsWith('ID3') || (bytes[0] === 0xff && (bytes[1] & 0xe6) === 0xe2)) return 'mp3';
-  if (text.slice(4, 8) !== 'ftyp' || text.slice(8, 10) === 'qt') return;
-  return /^M4[AB]/.test(text.slice(8, 11)) || file.type.startsWith('audio/') || /\.m4a$/i.test(file.name) ? 'm4a' : 'mp4';
-}
 
 function showMedia(record, blob) {
   if (record.deleted) return;

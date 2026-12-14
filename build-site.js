@@ -16,6 +16,7 @@ const files = [
   ['/chat-sync.js', 'chat-sync.js', 'text/javascript'],
   ['/conversations.js', 'conversations.js', 'text/javascript'],
   ['/stickers.js', 'stickers.js', 'text/javascript'],
+  ['/media.js', 'media.js', 'text/javascript'],
   ['/translation.js', 'translation.js', 'text/javascript'],
   ['/sw.js', 'sw.js', 'text/javascript'],
   ['/vendor/qrcode.js', 'vendor/qrcode.js', 'text/javascript'],

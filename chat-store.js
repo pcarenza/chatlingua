@@ -2,6 +2,7 @@
 import { createIdentity, newFileKey } from './chat-crypto.js';
 import { openAndroidDatabase, openBrowserDatabase } from './chat-database.js';
 import { openFileStore } from './chat-files.js';
+import { validMediaName } from './media.js';
 
 export const maxText = 4000;
 const day = 86_400_000;
@@ -10,16 +11,21 @@ const uuidPattern = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const localePattern = /^[a-z]{2}-[A-Z]{2}$/;
 const hour = 3_600_000;
 const validText = text => typeof text === 'string' && text.trim() !== '' && text.length <= maxText;
-// The kinds of file this version knows, with what they must be.
-const fileKinds = { sticker: { mime: 'image/webp', max: 1_000_000 } };
+// The kinds of file this version knows, with what they must be. Sound and video also have a name to show.
+const fileKinds = {
+  sticker: { mimes: ['image/webp'], max: 1_000_000 },
+  audio: { mimes: ['audio/mpeg', 'audio/mp4'], max: 10_000_000, named: true },
+  video: { mimes: ['video/mp4'], max: 10_000_000, named: true },
+};
 const fileKeyPattern = /^[A-Za-z0-9_-]{43}$/;
 
 function validFile({ kind, file, replyTo, ...rest }) {
   const rule = Object.hasOwn(fileKinds, kind) && fileKinds[kind];
   if (!rule || Object.keys(rest).some(name => name !== 'type' && name !== 'at')) return false;
   if (replyTo !== undefined && !uuidPattern.test(replyTo)) return false;
-  return Boolean(file) && Object.keys(file).sort().join() === 'key,mime,size' && fileKeyPattern.test(file.key) &&
-    file.mime === rule.mime && Number.isInteger(file.size) && file.size > 0 && file.size <= rule.max;
+  return Boolean(file) && Object.keys(file).sort().join() === (rule.named ? 'key,mime,name,size' : 'key,mime,size') &&
+    fileKeyPattern.test(file.key) && rule.mimes.includes(file.mime) && (!rule.named || validMediaName(file.name)) &&
+    Number.isInteger(file.size) && file.size > 0 && file.size <= rule.max;
 }
 
 // Valid, but from a newer version of the app.
@@ -124,9 +130,9 @@ export async function openChatStore() {
     },
 
     // Saves the file first: a message without its file would be worse than a file without its message.
-    async addFile(chat, { kind, data, replyTo }) {
+    async addFile(chat, { kind, data, replyTo, mime = fileKinds[kind]?.mimes[0], name }) {
       const at = Date.now();
-      const file = { key: newFileKey(), size: data.length, mime: fileKinds[kind]?.mime };
+      const file = { key: newFileKey(), size: data.length, mime, ...name !== undefined && { name } };
       const payload = { type: 'file', kind, at, ...replyTo && { replyTo }, file };
       if (!(data instanceof Uint8Array) || !validPayload(payload)) throw new Error('Invalid message');
       const message = { chat, from: 'me', id: crypto.randomUUID(), at, ...replyTo && { replyTo }, file: { kind, ...file }, state: 'queued' };
@@ -184,7 +190,8 @@ export async function openChatStore() {
       if (!message || message.deleted || !neverArrived(message)) return;
       const { text, locale, replyTo, file } = message;
       const payload = file
-        ? { type: 'file', kind: file.kind, at: Date.now(), ...replyTo && { replyTo }, file: { key: file.key, size: file.size, mime: file.mime } }
+        ? { type: 'file', kind: file.kind, at: Date.now(), ...replyTo && { replyTo },
+          file: { key: file.key, size: file.size, mime: file.mime, ...file.name !== undefined && { name: file.name } } }
         : { type: 'text', at: Date.now(), text, locale, ...replyTo && { replyTo } };
       outbox.add({ id, chat, payload, state: 'queued' });
       messages.put({ ...message, state: 'queued' });

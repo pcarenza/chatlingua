@@ -70,6 +70,8 @@ Choose an MP3, M4A or MP4 file.|Elige un archivo MP3, M4A o MP4.|Choisissez un f
 File could not be sent.|No se pudo enviar el archivo.|Impossible d’envoyer le fichier.|Não foi possível enviar o arquivo.
 File could not be received.|No se pudo recibir el archivo.|Impossible de recevoir le fichier.|Não foi possível receber o arquivo.
 Update the Android app to send music and videos.|Actualiza la app de Android para enviar música y vídeos.|Mettez à jour l’application Android pour envoyer de la musique et des vidéos.|Atualize o app Android para enviar músicas e vídeos.
+Files in saved chat can be up to 10 MB.|Los archivos del chat guardado pueden tener hasta 10 MB.|Les fichiers des discussions enregistrées peuvent faire jusqu’à 10 Mo.|Os arquivos das conversas salvas podem ter até 10 MB.
+There is not enough space on this device.|No hay suficiente espacio en este dispositivo.|Il n’y a pas assez d’espace sur cet appareil.|Não há espaço suficiente neste dispositivo.
 Web {version}|Web {version}|Web {version}|Web {version}
 Android app {version}|App de Android {version}|Application Android {version}|App Android {version}
 browser|navegador|navigateur|navegador

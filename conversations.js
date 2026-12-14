@@ -2,6 +2,7 @@ import { androidTranslator } from './android-bridge.js';
 import { safetyCode } from './chat-crypto.js';
 import { maxText, openChatStore } from './chat-store.js';
 import { createChatSync } from './chat-sync.js';
+import { cleanMediaName, mediaFormat, mediaKind, mediaLabel, mediaTypes } from './media.js';
 import { addSticker, showStickers, validWebp } from './stickers.js';
 import { serverTranslator, translateText } from './translation.js';
 
@@ -16,6 +17,8 @@ const delivery = {
   read: ['Read', '✓✓'], expired: ['Expired', '!'], failed: ['Failed', '!'],
 };
 const onlineSetting = 'chatlingua.savedChatOnlineTranslation';
+// Smaller than in calls, because a file waits on the server.
+const mediaMaxBytes = 10_000_000;
 
 export function createConversations({ t, interfaceLocale, sourceLocale, targetLocale, showOriginal, canCall, callContact,
   openSettings = () => {}, onConnection = () => {}, onCalls = () => {}, clearNotification = () => {} }) {
@@ -113,6 +116,24 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   stickerButton.setAttribute('aria-expanded', 'false');
   stickerButton.setAttribute('aria-controls', picker.id);
   stickerButton.innerHTML = '<span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M8 14.5a5 5 0 0 0 8 0M9 9.5h.01M15 9.5h.01"/></svg></span>';
+  const attach = button('', form, () => {
+    // Older Android builds cannot open a file picker.
+    const android = globalThis.ChatLinguaAndroid;
+    if (android && typeof android.canPickFiles !== 'function') return showError('Update the Android app to send music and videos.');
+    chooser.click();
+  });
+  attach.className = 'media-attach';
+  attach.setAttribute('aria-label', t('Send music or video'));
+  attach.innerHTML = '<span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>';
+  const chooser = make('input', '', form);
+  chooser.type = 'file';
+  chooser.accept = '.mp3,.m4a,.mp4,audio/*,video/mp4';
+  chooser.hidden = true;
+  chooser.addEventListener('change', () => {
+    const [file] = chooser.files;
+    chooser.value = '';
+    if (file && active) sendMedia(active, file);
+  });
   const input = make('textarea', '', form);
   input.rows = 2;
   input.maxLength = maxText;
@@ -169,7 +190,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     const text = typeof entry.text === 'string' ? entry.text : '';
     const mode = entry.mode === 'edit' || entry.mode === 'reply' ? entry.mode : undefined;
     const message = mode && entry.message && typeof entry.message === 'object'
-      ? { id: entry.message.id, text: entry.message.text }
+      ? { id: entry.message.id, text: entry.message.text, label: entry.message.label }
       : undefined;
     return { text, mode: message ? mode : undefined, message };
   }
@@ -182,7 +203,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
           text: draft.text || '',
           ...(draft.mode ? {
             mode: draft.mode,
-            message: draft.message ? { id: draft.message.id, text: draft.message.text } : undefined,
+            message: draft.message ? { id: draft.message.id, text: draft.message.text, label: draft.message.label } : undefined,
           } : {}),
         };
       } else {
@@ -258,13 +279,35 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       const data = new Uint8Array(await sticker.blob.arrayBuffer());
       if (!validWebp(data)) throw new Error('Not a sticker');
       await sync.sendFile(screen.contact.code, { kind: 'sticker', data, replyTo });
-      if (active !== screen) return;
-      if (replyTo && screen.message?.id === replyTo) setMode();
-      screen.scrollToEnd = true;
-      refresh();
+      sent(screen, replyTo);
     } catch {
       if (active === screen) showError('Sticker could not be sent.');
     }
+  }
+  // Sound or video, sent at once like a sticker.
+  async function sendMedia(screen, file) {
+    const replyTo = screen.mode === 'reply' ? screen.message.id : undefined;
+    showError();
+    // Checked before the file is read.
+    if (file.size > mediaMaxBytes) return showError('Files in saved chat can be up to 10 MB.');
+    try {
+      const format = await mediaFormat(file).catch(() => undefined);
+      if (active !== screen) return;
+      if (!format) return showError('Choose an MP3, M4A or MP4 file.');
+      const data = new Uint8Array(await file.arrayBuffer());
+      await ready;
+      const name = cleanMediaName(file.name, format);
+      await sync.sendFile(screen.contact.code, { kind: mediaKind(format), mime: mediaTypes[format], name, data, replyTo });
+      sent(screen, replyTo);
+    } catch (error) {
+      if (active === screen) showError(error?.name === 'QuotaExceededError' ? 'There is not enough space on this device.' : 'File could not be sent.');
+    }
+  }
+  function sent(screen, replyTo) {
+    if (active !== screen) return;
+    if (replyTo && screen.message?.id === replyTo) setMode();
+    screen.scrollToEnd = true;
+    refresh();
   }
   function setMode(mode, message, persist = true) {
     context.replaceChildren();
@@ -274,11 +317,11 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     }
     send.textContent = t(mode === 'edit' ? 'Save' : 'Send');
     // Edits are for text only.
-    stickerButton.disabled = mode === 'edit';
+    stickerButton.disabled = attach.disabled = mode === 'edit';
     if (mode === 'edit') closePicker();
     if (mode) {
       make('span', mode === 'edit' ? 'Editing message' : 'Replying to message', context);
-      if (mode === 'reply') make('blockquote', '', context).textContent = message.text ?? t('Sticker');
+      if (mode === 'reply') make('blockquote', '', context).textContent = message.text ?? message.label ?? t('Sticker');
       button(mode === 'edit' ? 'Cancel editing' : 'Cancel reply', context, () => {
         if (mode === 'edit') input.value = '';
         setMode();
@@ -419,62 +462,174 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     screen.observer.observe(row);
   }
 
-  function renderSticker(row, body, message) {
+  // The quote or reply preview of a sticker, sound or video.
+  const fileLabel = file => file.kind === 'sticker' ? t('Sticker')
+    : mediaLabel({ format: file.mime === mediaTypes.mp4 ? 'mp4' : 'm4a', name: file.name });
+
+  // A sticker, sound or video. When the message changes, the row is updated in place by row.update, so that a player which is
+  // playing, or an image that is shown, is never replaced. row.showNote shows a change of progress.
+  function renderFile(row, body, message) {
     const screen = active;
-    const mine = message.from === 'me';
+    const media = message.file.kind !== 'sticker';
     row.classList.add('chat-file');
     row.tabIndex = 0;
-    row.addEventListener('click', event => { if (!event.target.closest('button')) row.focus(); });
-    const actions = make('footer', '', row);
-    button('Reply', actions, () => setMode('reply', message));
-    const { waiting, gone } = message.file;
-    body.textContent = t(gone ? 'This file is no longer available.' : 'Loading…');
-    if (!mine && !waiting && !gone) {
-      button('Save sticker', actions, async () => {
-        showError();
-        try {
-          const data = await store.file(message.chat, message.from, message.id);
-          const result = data && await addSticker(data);
-          if (result !== 'added' && result !== 'duplicate') throw new Error('Not saved');
-          status.textContent = t('Sticker saved');
-        } catch {
-          showError('Could not import stickers.');
-        }
-      });
-    }
-    if (mine) {
-      button('Delete', actions, () => {
-        if (confirm(t('Delete this message for both of you?'))) act('remove', message.id);
-      });
-      if (['expired', 'failed'].includes(message.state)) button('Retry', actions, () => act('retry', message.id));
-    }
-    if (waiting || gone) return row;
-    let url;
+    row.addEventListener('click', event => { if (!event.target.closest('button, audio, video')) row.focus(); });
+    let current = message;
+    let player, url;
     let released = false;
+    let started = false;
+    let unavailable = false;
+    let unplayable = false;
+    if (media) {
+      const name = make('span', '', body);
+      name.className = 'chat-media-name';
+      name.textContent = fileLabel(message.file);
+    }
+    const note = make('span', '', body);
+    if (media) note.className = 'chat-media-status';
+    const noteText = () => {
+      const { waiting, gone } = current.file;
+      const percent = screen.progress.get(current.id);
+      if (gone || unavailable) return t('This file is no longer available.');
+      if (waiting) return percent === undefined ? t('Loading…') : t('Receiving… {percent}%', { percent });
+      if (unplayable) return t('This device can’t play this file.');
+      return media && current.from === 'me' && current.state === 'queued' && percent !== undefined ? t('Sending… {percent}%', { percent }) : '';
+    };
+    row.showNote = () => {
+      note.textContent = noteText();
+      note.hidden = !note.textContent;
+    };
+
+    const actions = make('footer', '', row);
+    let actionsFor;
+    const showActions = () => {
+      const { from, state, file: { waiting, gone } } = current;
+      const mine = from === 'me';
+      const retry = mine && ['expired', 'failed'].includes(state);
+      const save = !media && !mine && !waiting && !gone;
+      // Buttons are only replaced when they change, so one that has focus keeps it.
+      const key = [mine, retry, save].join();
+      if (actionsFor === key) return;
+      actionsFor = key;
+      actions.replaceChildren();
+      button('Reply', actions, () => setMode('reply', { id: current.id, label: fileLabel(current.file) }));
+      if (save) {
+        button('Save sticker', actions, async () => {
+          showError();
+          try {
+            const data = await store.file(current.chat, current.from, current.id);
+            const result = data && await addSticker(data);
+            if (result !== 'added' && result !== 'duplicate') throw new Error('Not saved');
+            status.textContent = t('Sticker saved');
+          } catch {
+            showError('Could not import stickers.');
+          }
+        });
+      }
+      if (mine) {
+        button('Delete', actions, () => {
+          if (confirm(t('Delete this message for both of you?'))) act('remove', current.id);
+        });
+        if (retry) button('Retry', actions, () => act('retry', current.id));
+      }
+    };
+
     row.release = () => {
       released = true;
       screen.observer?.unobserve(row);
+      if (player) {
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+      }
       if (url) URL.revokeObjectURL(url);
       url = undefined;
     };
-    whenNear(screen, row, async () => {
+    async function load() {
       let data;
-      try { data = await store.file(message.chat, message.from, message.id); } catch { /* shown as unavailable */ }
+      try { data = await store.file(current.chat, current.from, current.id); } catch { /* shown as unavailable */ }
       if (released || active !== screen) return;
       if (!data) {
-        body.textContent = t('This file is no longer available.');
-        return;
+        unavailable = true;
+        return row.showNote();
       }
-      url = URL.createObjectURL(new Blob([data], { type: message.file.mime }));
-      const image = make('img');
-      image.className = 'chat-sticker';
-      image.alt = t('Sticker');
-      image.src = url;
+      url = URL.createObjectURL(new Blob([data], { type: current.file.mime }));
       const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 200;
-      body.replaceChildren(image);
-      if (follow) image.addEventListener('load', () => { log.scrollTop = log.scrollHeight; }, { once: true });
-    });
+      if (media) {
+        player = make(current.file.kind === 'video' ? 'video' : 'audio');
+        player.className = 'chat-media';
+        player.controls = true;
+        player.playsInline = true;
+        player.preload = 'metadata';
+        player.setAttribute('aria-label', current.file.name);
+        // One at a time.
+        player.addEventListener('play', () => {
+          for (const other of log.querySelectorAll('.chat-media')) if (other !== player) other.pause();
+        });
+        player.addEventListener('error', () => {
+          if (released) return;
+          unplayable = true;
+          row.showNote();
+        });
+        if (follow) player.addEventListener('loadedmetadata', () => { log.scrollTop = log.scrollHeight; }, { once: true });
+        player.src = url;
+        note.before(player);
+      } else {
+        const image = make('img');
+        image.className = 'chat-sticker';
+        image.alt = t('Sticker');
+        image.src = url;
+        if (follow) image.addEventListener('load', () => { log.scrollTop = log.scrollHeight; }, { once: true });
+        body.append(image);
+      }
+      row.showNote();
+    }
+    // The file is read once the row is near, and once it has arrived.
+    const start = () => {
+      if (started || current.file.waiting || current.file.gone) return;
+      started = true;
+      whenNear(screen, row, load);
+    };
+    row.update = (next, quoted) => {
+      current = next;
+      showTime(row.querySelector('time'), next);
+      showReceipt(row.querySelector('small'), next);
+      showQuote(row, next, quoted);
+      showActions();
+      row.showNote();
+      start();
+    };
+    showActions();
+    row.showNote();
+    start();
     return row;
+  }
+
+  function showTime(time, message) {
+    time.dateTime = new Date(message.at).toISOString();
+    time.textContent = new Date(message.at).toLocaleString(interfaceLocale, { dateStyle: 'short', timeStyle: 'short' });
+  }
+  // Updates the ticks of my message, or adds or removes them.
+  function showReceipt(meta, message) {
+    let receipt = meta.querySelector('.conversation-receipt');
+    if (message.from !== 'me' || message.deleted || !delivery[message.state]) return receipt?.remove();
+    receipt ??= make('span', '', meta);
+    const [label, ticks] = delivery[message.state];
+    receipt.className = 'conversation-receipt';
+    receipt.dataset.state = message.state;
+    receipt.textContent = ticks;
+    receipt.title = t(label);
+    receipt.setAttribute('aria-label', t(label));
+  }
+  // The quote of the message this one answers, between the line above and the text.
+  function showQuote(row, message, quoted) {
+    let quote = row.querySelector(':scope > blockquote');
+    if (!message.replyTo || message.deleted) return quote?.remove();
+    if (!quote) {
+      quote = make('blockquote');
+      row.querySelector('small').after(quote);
+    }
+    quote.textContent = quoted?.deleted ? t('Message deleted') : quoted?.file ? fileLabel(quoted.file) : quoted?.text ?? t('Original message unavailable');
   }
 
   function renderMessage(message, quoted) {
@@ -483,22 +638,10 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     row.className = 'chat-message' + (mine ? ' from-self' : '') + (message.deleted ? ' deleted' : '');
     const meta = make('small', '', row);
     const time = make('time', '', meta);
-    time.dateTime = new Date(message.at).toISOString();
-    time.textContent = new Date(message.at).toLocaleString(interfaceLocale, { dateStyle: 'short', timeStyle: 'short' });
+    showTime(time, message);
     if (message.edited && !message.deleted) meta.append(' · ' + t('edited'));
-    if (mine && !message.deleted && delivery[message.state]) {
-      const [label, ticks] = delivery[message.state];
-      const receipt = make('span', '', meta);
-      receipt.className = 'conversation-receipt';
-      receipt.dataset.state = message.state;
-      receipt.textContent = ticks;
-      receipt.title = t(label);
-      receipt.setAttribute('aria-label', t(label));
-    }
-    if (message.replyTo && !message.deleted) {
-      const quote = make('blockquote', '', row);
-      quote.textContent = quoted?.deleted ? t('Message deleted') : quoted?.file ? t('Sticker') : quoted?.text ?? t('Original message unavailable');
-    }
+    showReceipt(meta, message);
+    showQuote(row, message, quoted);
     const body = make('div', '', row);
     body.dir = 'auto';
     body.textContent = message.deleted ? t('Message deleted')
@@ -506,7 +649,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       : message.kind === 'unreadable' ? t('This message could not be decrypted.')
       : message.kind === 'unsupported' ? t('Update ChatLingua to see this.') : message.text;
     if (message.kind || message.deleted) return row;
-    if (message.file) return renderSticker(row, body, message);
+    if (message.file) return renderFile(row, body, message);
 
     const original = make('div', '', row);
     original.className = 'chat-original';
@@ -585,9 +728,19 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         const quote = byId.get(message.replyTo);
         const signature = JSON.stringify([message, quote, targetFor(screen), showOriginal()]);
         const old = screen.rows.get(id);
-        const row = old?.signature === signature ? old.row : renderMessage(message, quote);
+        // A file's row is updated where it is, so its player keeps playing.
+        const inPlace = old?.signature !== signature && old?.row.update && message.file && !message.deleted;
+        if (inPlace) old.row.update(message, quote);
+        const row = inPlace || old?.signature === signature ? old.row : renderMessage(message, quote);
         if (old && old.row === cursor && old.row !== row) old.row.replaceWith(row);
-        else if (row !== cursor) log.insertBefore(row, cursor);
+        else if (row !== cursor) {
+          // Moving a player would pause it, so the rows in front of it move instead.
+          if (row.querySelector('audio, video') && cursor && cursor.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) {
+            const before = [];
+            for (let node = cursor; node !== row; node = node.nextSibling) before.push(node);
+            row.after(...before);
+          } else log.insertBefore(row, cursor);
+        }
         if (old && old.row !== row) {
           old.row.remove();
           old.row.release?.();
@@ -619,7 +772,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     if (!ready) initialize();
     const draft = drafts.get(contact.code) || loadDraft(contact.code);
     drafts.set(contact.code, draft);
-    active = { draft, contact, limit: 50, rows: new Map(), version: 0,
+    active = { draft, contact, limit: 50, rows: new Map(), version: 0, progress: new Map(),
       download: new AbortController(), attempts: new Set(), translators: new Map(), queue: Promise.resolve() };
     title.textContent = contact.label;
     status.textContent = '';
@@ -652,6 +805,10 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       sync = createChatSync({ store, profile, onChange(code) {
         refreshUnread().catch(() => {});
         if (active?.contact.code === code) refresh();
+      }, onProgress(code, id, percent) {
+        if (active?.contact.code !== code) return;
+        if (percent === undefined) active.progress.delete(id); else active.progress.set(id, percent);
+        for (const from of ['me', 'them']) active.rows.get(from + ':' + id)?.row.showNote?.();
       }, onStatus(connected) {
         online = connected;
         onConnection(connected);
