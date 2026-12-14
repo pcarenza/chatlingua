@@ -1,4 +1,5 @@
 import { ContactService } from './contacts.js';
+import { FileService } from './files.js';
 import { MessageService } from './messages.js';
 import { DurableObject } from 'cloudflare:workers';
 import worker, { handleRooms } from './dist/server/index.js';
@@ -56,6 +57,7 @@ export class RoomService extends DurableObject {
       this.env, promise => ctx.waitUntil(promise), (owner, code) => this.messages.contactAdded(owner, code),
       profile => this.messages.callsChanged(profile));
     this.messages = new MessageService(ctx, this.contacts);
+    this.files = this.messages.files = new FileService(ctx, this.contacts, this.messages);
     // Answers keep-alive pings without waking this object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -102,6 +104,7 @@ export class RoomService extends DurableObject {
     if (path === '/api/diagnostics' || path.startsWith('/api/diagnostics/')) return this.diagnostics(request, path);
     if (path === '/api/contacts' || path.startsWith('/api/contacts/')) return this.contacts.fetch(request);
     if (path === '/api/messages/socket') return this.messages.connect(request);
+    if (path.startsWith('/api/files/')) return this.files.fetch(request);
     const leaving = request.method === 'POST' && /^\/api\/rooms\/([a-f0-9]{36})\/leave$/.exec(path);
     // The caller hung up: dismiss the ring on the recipient's devices before the room disappears.
     if (leaving) this.contacts.cancelRing(leaving[1]);

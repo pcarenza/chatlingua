@@ -492,9 +492,13 @@ body.in-call .app-update { display: none; }
 .conversation blockquote { margin: .25rem 0; padding-left: .5rem; border-left: 2px solid var(--accent); }
 .conversation-receipt { margin-inline-start: .65rem; color: var(--muted); font-weight: bold; }
 .conversation-receipt[data-state="read"] { color: var(--accent); }
-.conversation form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.conversation form { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .5rem; }
 .conversation form div { grid-column: 1 / -1; }
 .conversation form div:empty { display: none; }
+.conversation .sticker-toggle { display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; }
+.conversation .sticker-toggle .icon { display: grid; width: 24px; height: 24px; }
+.conversation .sticker-toggle .icon svg { width: 100%; height: 100%; }
+.conversation .sticker-empty button, .conversation .chat-file footer button { min-height: 44px; min-width: 44px; }
 .conversation textarea { padding: .5rem; resize: vertical; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 
 .conversation .chat-message:not(:focus-within) footer { display: none; }

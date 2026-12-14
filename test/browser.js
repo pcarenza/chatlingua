@@ -71,6 +71,10 @@ export async function launch() {
             return result.value;
           },
           close: () => call('Target.closeTarget', { targetId }),
+          // Presses and releases a key, like the keyboard would. Escape is 27.
+          async press(key, keyCode) {
+            for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: keyCode }, sessionId);
+          },
           // Hands the page's service worker a push message, like the browser's push service would.
           async push(message) {
             await call('ServiceWorker.enable', {}, sessionId);

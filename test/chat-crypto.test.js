@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { createIdentity, decryptMessage, encryptMessage, safetyCode } from '../chat-crypto.js';
+import { createIdentity, decryptMessage, decryptPart, encryptMessage, encryptPart, newFileKey, safetyCode } from '../chat-crypto.js';
 import { limits } from '../messages.js';
 
 const person = async profile => ({ profile, ...await createIdentity() });
@@ -57,4 +57,22 @@ test('the longest message fits the server limit', async () => {
     const long = await encryptMessage({ ...payload, text, replyTo: id }, { id, from: ana, to: ben, privateKey: ana.privateKey });
     assert.ok(long.length < limits.body);
   }
+});
+
+test('a file part is read back, 16 bytes longer, and only where it belongs', async () => {
+  const key = newFileKey();
+  assert.match(key, /^[A-Za-z0-9_-]{43}$/);
+  const where = { key, id, part: 2, parts: 4 };
+  const bytes = crypto.getRandomValues(new Uint8Array(1000));
+  const sealed = await encryptPart(bytes, where);
+  assert.equal(sealed.length, 1016);
+  assert.deepEqual(await decryptPart(sealed, where), bytes);
+  for (const change of [{ key: newFileKey() }, { id: randomUUID() }, { part: 1 }, { part: 3 }, { parts: 5 }]) {
+    await assert.rejects(decryptPart(sealed, { ...where, ...change }), undefined, JSON.stringify(change));
+  }
+  const altered = Uint8Array.from(sealed);
+  altered[500] ^= 1;
+  await assert.rejects(decryptPart(altered, where));
+  await assert.rejects(decryptPart(sealed.subarray(0, 1000), where));
+  assert.notDeepEqual(Array.from(sealed), Array.from(await encryptPart(new Uint8Array(1000), where)));
 });

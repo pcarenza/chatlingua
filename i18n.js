@@ -20,6 +20,9 @@ Could not save the message.|No se pudo guardar el mensaje.|Impossible d’enregi
 Translated online|Traducido en línea|Traduit en ligne|Traduzido online
 Translation is unavailable.|La traducción no está disponible.|La traduction est indisponible.|A tradução está indisponível.
 Your contact’s encryption key changed.|Cambió la clave de cifrado de tu contacto.|La clé de chiffrement de votre contact a changé.|A chave de criptografia do seu contato mudou.
+Loading…|Cargando…|Chargement…|Carregando…
+This file is no longer available.|Este archivo ya no está disponible.|Ce fichier n’est plus disponible.|Este arquivo não está mais disponível.
+Update ChatLingua to see this.|Actualiza ChatLingua para ver esto.|Mettez à jour ChatLingua pour voir ceci.|Atualize o ChatLingua para ver isto.
 This message could not be decrypted.|No se pudo descifrar este mensaje.|Ce message n’a pas pu être déchiffré.|Não foi possível descriptografar esta mensagem.
 Translate|Traducir|Traduire|Traduzir
 Retry|Reintentar|Réessayer|Tentar novamente

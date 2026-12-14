@@ -53,6 +53,30 @@ export async function decryptMessage(body, { id, from, to, privateKey }) {
   return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: context }, key, data)));
 }
 
+// Files are split into parts of up to 1,000,000 bytes. Each file has a key of its own, so a part's IV can simply be its number.
+// The ID and the number of parts are authenticated, so parts can't be swapped, dropped or moved to another file.
+export const filePart = 1_000_000;
+export const newFileKey = () => encode(crypto.getRandomValues(new Uint8Array(32)));
+
+async function partCipher(key, { id, part, parts }) {
+  const iv = new Uint8Array(12);
+  new DataView(iv.buffer).setUint32(8, part);
+  const secret = await crypto.subtle.importKey('raw', decode(key), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  return [secret, { name: 'AES-GCM', iv, additionalData: encoder.encode(JSON.stringify(['chatlingua-file', 1, id, part, parts])) }];
+}
+
+// The result is 16 bytes longer than the part.
+export async function encryptPart(bytes, details) {
+  const [secret, algorithm] = await partCipher(details.key, details);
+  return new Uint8Array(await crypto.subtle.encrypt(algorithm, secret, bytes));
+}
+
+// Throws if the part was altered or doesn't belong here.
+export async function decryptPart(bytes, details) {
+  const [secret, algorithm] = await partCipher(details.key, details);
+  return new Uint8Array(await crypto.subtle.decrypt(algorithm, secret, bytes));
+}
+
 // Both people see the same 40 digits only if each has the other's real key. Each person's key fills its own half, so
 // a fake key has to match on its own rather than as one of many pairs.
 export async function safetyCode(a, b) {

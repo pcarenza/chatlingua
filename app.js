@@ -1,4 +1,5 @@
 import { createConversations } from './conversations.js';
+import { addSticker, clearStickers, countStickers, showStickers, stickerMaxBytes, validWebp } from './stickers.js';
 import { browserTranslator, serverTranslator, translateText } from './translation.js';
 import { androidRecognition, androidStickerImport, androidTranslator, androidVoice } from './android-bridge.js';
 import { localizeInterface } from './i18n.js';
@@ -426,7 +427,7 @@ document.querySelector('.brand').addEventListener('click', () => {
 const conversations = createConversations({
   t, interfaceLocale, sourceLocale: () => ui.spoken.value,
   targetLocale: () => ui.target.value, showOriginal: () => get('show-originals').checked,
-  canCall: () => !call && !ui.start.disabled, callContact: contact => start({ contact }),
+  canCall: () => !call && !ui.start.disabled, callContact: contact => start({ contact }), openSettings: () => openSettings(true),
   onConnection(connected) {
     if (connected === chatConnected) return;
     chatConnected = connected;
@@ -1299,63 +1300,8 @@ ui['chat-reply'].querySelector('button').addEventListener('click', () => {
 // ---- Stickers: local IndexedDB library, picker, and chunked transfer over the data channel ----
 // Stickers work on every device; the WhatsApp folder hint is only useful in phone browsers.
 const phoneBrowser = !android && matchMedia('(pointer: coarse)').matches;
-const stickerMaxBytes = 1_000_000;
-const stickerMaxCount = 1000;
 const stickerChunkBytes = 4500;
 const stickerMaxChunks = 224;
-let stickerDbPromise;
-
-function stickerDb() {
-  stickerDbPromise ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open('chatlingua-stickers', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('stickers', { keyPath: 'hash' });
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  stickerDbPromise.catch(() => { stickerDbPromise = undefined; });
-  return stickerDbPromise;
-}
-
-function stickerRequest(mode, work) {
-  return stickerDb().then(db => new Promise((resolve, reject) => {
-    const tx = db.transaction('stickers', mode);
-    let result;
-    work(tx.objectStore('stickers'), value => { result = value; });
-    tx.oncomplete = () => resolve(result);
-    tx.onerror = tx.onabort = () => reject(tx.error);
-  }));
-}
-
-function validWebp(bytes) {
-  const ascii = (start, text) => [...text].every((char, i) => bytes[start + i] === char.charCodeAt(0));
-  return bytes.length >= 12 && bytes.length <= stickerMaxBytes && ascii(0, 'RIFF') && ascii(8, 'WEBP');
-}
-
-async function sha256Hex(bytes) {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-// Resolves 'added', 'duplicate', 'full' or 'invalid'.
-async function addSticker(bytes) {
-  if (!validWebp(bytes)) return 'invalid';
-  const hash = await sha256Hex(bytes);
-  const blob = new Blob([bytes], { type: 'image/webp' });
-  return stickerRequest('readwrite', (store, done) => {
-    store.get(hash).onsuccess = found => {
-      if (found.target.result) return done('duplicate');
-      store.count().onsuccess = counted => {
-        if (counted.target.result >= stickerMaxCount) return done('full');
-        store.put({ hash, blob, added: Date.now() });
-        done('added');
-      };
-    };
-  });
-}
-
-const countStickers = () => stickerRequest('readonly', (store, done) => { store.count().onsuccess = event => done(event.target.result); });
-const allStickers = () => stickerRequest('readonly', (store, done) => { store.getAll().onsuccess = event => done(event.target.result); });
-const clearStickers = () => stickerRequest('readwrite', store => { store.clear(); });
 
 function base64Bytes(base64) {
   const binary = atob(base64);
@@ -1482,31 +1428,16 @@ function closeStickerPicker(focus) {
 async function openStickerPicker() {
   stickerUi.picker.hidden = false;
   stickerUi.toggle.setAttribute('aria-expanded', 'true');
-  let stickers = [];
-  try { stickers = await allStickers(); } catch {}
-  if (!stickerPickerOpen()) return;
-  stickers.sort((a, b) => b.added - a.added);
-  stickerUi.empty.hidden = stickers.length > 0;
-  stickerUi.grid.hidden = stickers.length === 0;
-  const buttons = stickers.map(sticker => {
-    const url = URL.createObjectURL(sticker.blob);
-    pickerUrls.push(url);
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.setAttribute('aria-label', t('Sticker'));
-    const image = document.createElement('img');
-    image.src = url;
-    image.alt = '';
-    image.decoding = 'async';
-    button.append(image);
-    button.addEventListener('click', () => {
+  const shown = await showStickers({
+    grid: stickerUi.grid, empty: stickerUi.empty, label: t('Sticker'), stillOpen: stickerPickerOpen,
+    pick(sticker) {
       closeStickerPicker();
       sendSticker(sticker);
-    });
-    return button;
+    },
   });
-  stickerUi.grid.replaceChildren(...buttons);
-  (buttons[0] || get('sticker-open-settings')).focus();
+  if (!shown) return;
+  pickerUrls = shown.urls;
+  (shown.buttons[0] || get('sticker-open-settings')).focus();
 }
 
 stickerUi.toggle.addEventListener('click', () => {

@@ -1,18 +1,36 @@
 // Saved chats on this device: the device's key, contacts' keys, message history and the sending queue.
-import { createIdentity } from './chat-crypto.js';
+import { createIdentity, newFileKey } from './chat-crypto.js';
 import { openAndroidDatabase, openBrowserDatabase } from './chat-database.js';
+import { openFileStore } from './chat-files.js';
 
 export const maxText = 4000;
 const day = 86_400_000;
 const keepDays = 30;
 const uuidPattern = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const localePattern = /^[a-z]{2}-[A-Z]{2}$/;
+const hour = 3_600_000;
 const validText = text => typeof text === 'string' && text.trim() !== '' && text.length <= maxText;
+// The kinds of file this version knows, with what they must be.
+const fileKinds = { sticker: { mime: 'image/webp', max: 1_000_000 } };
+const fileKeyPattern = /^[A-Za-z0-9_-]{43}$/;
+
+function validFile({ kind, file, replyTo, ...rest }) {
+  const rule = Object.hasOwn(fileKinds, kind) && fileKinds[kind];
+  if (!rule || Object.keys(rest).some(name => name !== 'type' && name !== 'at')) return false;
+  if (replyTo !== undefined && !uuidPattern.test(replyTo)) return false;
+  return Boolean(file) && Object.keys(file).sort().join() === 'key,mime,size' && fileKeyPattern.test(file.key) &&
+    file.mime === rule.mime && Number.isInteger(file.size) && file.size > 0 && file.size <= rule.max;
+}
+
+// Valid, but from a newer version of the app.
+const unsupported = payload => typeof payload?.type === 'string' &&
+  (payload.type === 'file' ? typeof payload.kind === 'string' && !Object.hasOwn(fileKinds, payload.kind) : !['text', 'edit', 'delete'].includes(payload.type));
 
 // What an encrypted message may contain. Anything else is kept as "unreadable".
 function validPayload(payload) {
   if (!payload || !Number.isFinite(payload.at)) return false;
   if (payload.type === 'delete') return uuidPattern.test(payload.target);
+  if (payload.type === 'file') return validFile(payload);
   if (!validText(payload.text) || !localePattern.test(payload.locale)) return false;
   if (payload.type === 'edit') return uuidPattern.test(payload.target);
   return payload.type === 'text' && (payload.replyTo === undefined || uuidPattern.test(payload.replyTo));
@@ -24,6 +42,8 @@ export async function openChatStore() {
   const bridge = globalThis.ChatLinguaAndroid;
   // Changes are on disk before this resolves, because a message is confirmed to the server right after.
   const { transact } = bridge?.chatCommit ? await openAndroidDatabase(bridge, browser) : browser;
+  // Files are always in IndexedDB. Chat records are JSON on Android, which can't hold bytes.
+  const files = await openFileStore();
 
   const getOutbox = async (outbox, id) => (await outbox.by('id', id))[0];
   const record = (messages, chat, from, id) => messages.get([chat, from, id]);
@@ -41,20 +61,23 @@ export async function openChatStore() {
   }
 
   function applyEdit(messages, message, { text, locale, at }) {
-    if (!message || message.deleted || message.kind || at < (message.edited ?? 0)) return false;
+    if (!message || message.deleted || message.kind || message.file || at < (message.edited ?? 0)) return false;
     const { translation, ...original } = message;
     messages.put({ ...original, text, locale, edited: at });
     return true;
   }
   function applyDelete(messages, message) {
     if (!message || message.kind) return false;
-    const { text, locale, replyTo, edited, unread, translation, ...rest } = message;
+    const { text, locale, replyTo, edited, unread, translation, file, ...rest } = message;
     messages.put({ ...rest, deleted: true });
     return true;
   }
 
   return {
-    close: () => browser.close(),
+    close() {
+      browser.close();
+      files.close();
+    },
 
     saveTranslation: (original, translation) => transact(['messages'], 'readwrite', async messages => {
       const current = await record(messages, original.chat, 'them', original.id);
@@ -100,6 +123,26 @@ export async function openChatStore() {
       });
     },
 
+    // Saves the file first: a message without its file would be worse than a file without its message.
+    async addFile(chat, { kind, data, replyTo }) {
+      const at = Date.now();
+      const file = { key: newFileKey(), size: data.length, mime: fileKinds[kind]?.mime };
+      const payload = { type: 'file', kind, at, ...replyTo && { replyTo }, file };
+      if (!(data instanceof Uint8Array) || !validPayload(payload)) throw new Error('Invalid message');
+      const message = { chat, from: 'me', id: crypto.randomUUID(), at, ...replyTo && { replyTo }, file: { kind, ...file }, state: 'queued' };
+      await files.put(chat, 'me', message.id, data);
+      try {
+        return await transact(['messages', 'outbox'], 'readwrite', (messages, outbox) => {
+          messages.add(message);
+          outbox.add({ id: message.id, chat, payload, state: 'queued' });
+          return message;
+        });
+      } catch (error) {
+        await files.delete(chat, 'me', message.id).catch(() => {});
+        throw error;
+      }
+    },
+
     async editText(chat, target, { text, locale }) {
       const payload = { type: 'edit', target, text, locale, at: Date.now() };
       if (!validPayload(payload)) throw new Error('Invalid message');
@@ -112,10 +155,13 @@ export async function openChatStore() {
       });
     },
 
-    deleteText(chat, target) {
+    // Returns whether the message had a file, so the server's copy can be deleted too.
+    async deleteText(chat, target) {
       const payload = { type: 'delete', target, at: Date.now() };
-      return transact(['messages', 'outbox'], 'readwrite', async (messages, outbox) => {
+      let hadFile = false;
+      await transact(['messages', 'outbox'], 'readwrite', async (messages, outbox) => {
         const message = await record(messages, chat, 'me', target);
+        hadFile = Boolean(message?.file);
         if (!applyDelete(messages, message)) throw new Error('Message unavailable');
         const items = await outbox.all();
         // The text must not stay in the queue, in the message itself or in an edit. An item with a device may have
@@ -129,18 +175,29 @@ export async function openChatStore() {
         if (neverArrived(message) || (original && !original.device)) return;
         outbox.add({ id: crypto.randomUUID(), chat, payload, state: 'queued' });
       });
+      if (hadFile) await files.delete(chat, 'me', target);
+      return hadFile;
     },
 
     retryText: (chat, id) => transact(['messages', 'outbox'], 'readwrite', async (messages, outbox) => {
       const message = await record(messages, chat, 'me', id);
       if (!message || message.deleted || !neverArrived(message)) return;
-      const { text, locale, replyTo } = message;
-      outbox.add({ id, chat, payload: { type: 'text', at: Date.now(), text, locale, ...replyTo && { replyTo } }, state: 'queued' });
+      const { text, locale, replyTo, file } = message;
+      const payload = file
+        ? { type: 'file', kind: file.kind, at: Date.now(), ...replyTo && { replyTo }, file: { key: file.key, size: file.size, mime: file.mime } }
+        : { type: 'text', at: Date.now(), text, locale, ...replyTo && { replyTo } };
+      outbox.add({ id, chat, payload, state: 'queued' });
       messages.put({ ...message, state: 'queued' });
     }),
 
     queued: () => transact(['outbox'], 'readonly', async outbox =>
       (await outbox.all()).filter(({ state }) => state === 'queued')),
+
+    // Whether this file is still waiting to be sent, rather than deleted meanwhile.
+    pending: seq => transact(['outbox'], 'readonly', async outbox => {
+      const item = await outbox.get(seq);
+      return item?.state === 'queued' && item.payload.type === 'file';
+    }),
 
     // Call just before sending to a device. Returns the latest contents, or undefined if it was deleted meanwhile.
     startSending: (seq, device) => transact(['outbox'], 'readwrite', async outbox => {
@@ -190,18 +247,63 @@ export async function openChatStore() {
     // --- Receiving ---------------------------------------------------------------------------------------------
 
     // Saves a message from a contact. No payload means it could not be decrypted. Repeats change nothing.
-    receive: (chat, { id, key, at, payload }) => transact(['contacts', 'messages'], 'readwrite', async (contacts, messages) => {
-      await learn(contacts, messages, chat, [key]);
-      const known = await record(messages, chat, 'them', id);
-      if (!validPayload(payload)) {
-        if (!known) messages.add({ chat, from: 'them', id, at, saved: Date.now(), kind: 'unreadable', unread: 1 });
-      } else if (payload.type === 'text') {
-        const { text, locale, replyTo } = payload;
-        if (!known) messages.add({ chat, from: 'them', id, at, saved: Date.now(), text, locale, ...replyTo && { replyTo }, unread: 1 });
-      } else {
-        const message = await record(messages, chat, 'them', payload.target);
-        if (payload.type === 'edit') applyEdit(messages, message, payload); else applyDelete(messages, message);
-      }
+    // Returns { download, removed }: the ID of a file to fetch, and of one that is no longer wanted.
+    async receive(chat, { id, key, at, payload }) {
+      let download, removed;
+      await transact(['contacts', 'messages'], 'readwrite', async (contacts, messages) => {
+        download = removed = undefined;
+        await learn(contacts, messages, chat, [key]);
+        const known = await record(messages, chat, 'them', id);
+        if (!validPayload(payload)) {
+          if (!known) messages.add({ chat, from: 'them', id, at, saved: Date.now(), kind: unsupported(payload) ? 'unsupported' : 'unreadable', unread: 1 });
+        } else if (payload.type === 'text') {
+          const { text, locale, replyTo } = payload;
+          if (!known) messages.add({ chat, from: 'them', id, at, saved: Date.now(), text, locale, ...replyTo && { replyTo }, unread: 1 });
+        } else if (payload.type === 'file') {
+          const { kind, file, replyTo } = payload;
+          if (known) {
+            if (known.file?.waiting) download = id;
+            return;
+          }
+          messages.add({ chat, from: 'them', id, at, saved: Date.now(), ...replyTo && { replyTo }, file: { kind, ...file, waiting: true }, unread: 1 });
+          download = id;
+        } else {
+          const message = await record(messages, chat, 'them', payload.target);
+          if (payload.type === 'edit') applyEdit(messages, message, payload);
+          else if (applyDelete(messages, message) && message.file) removed = payload.target;
+        }
+      });
+      if (removed) await files.delete(chat, 'them', removed);
+      return { download, removed };
+    },
+
+    // The file of a message, or undefined.
+    file: (chat, from, id) => files.get(chat, from, id),
+
+    // Files that came in a message but haven't been downloaded yet.
+    waitingFiles: () => transact(['messages'], 'readonly', async messages =>
+      (await messages.all()).filter(({ file }) => file?.waiting).map(({ chat, id, file }) => ({ chat, id, file }))),
+
+    // Keeps a downloaded file, unless its message was deleted meanwhile. Returns whether it is kept.
+    async saveFile(chat, id, data) {
+      await files.put(chat, 'them', id, data);
+      const kept = await transact(['messages'], 'readwrite', async messages => {
+        const message = await record(messages, chat, 'them', id);
+        if (!message?.file?.waiting) return false;
+        const { waiting, ...file } = message.file;
+        messages.put({ ...message, file });
+        return true;
+      });
+      if (!kept) await files.delete(chat, 'them', id);
+      return kept;
+    },
+
+    // The file can't be fetched or read: it expired or was deleted, or it was altered.
+    fileGone: (chat, id) => transact(['messages'], 'readwrite', async messages => {
+      const message = await record(messages, chat, 'them', id);
+      if (!message?.file?.waiting) return;
+      const { waiting, ...file } = message.file;
+      messages.put({ ...message, file: { ...file, gone: true } });
     }),
 
     // Returns whether anything was unread.
@@ -240,6 +342,15 @@ export async function openChatStore() {
       }
       return changed;
     }),
+
+    // Deletes files whose message is gone. A new file may be saved a moment before its message, so those are left alone.
+    async pruneFiles() {
+      const keys = await files.olderThan(Date.now() - hour);
+      if (!keys.length) return;
+      const found = await transact(['messages'], 'readonly', messages =>
+        Promise.all(keys.map(async ([chat, from, id]) => Boolean((await record(messages, chat, from, id))?.file))));
+      for (const [i, [chat, from, id]] of keys.entries()) if (!found[i]) await files.delete(chat, from, id);
+    },
 
     // --- Reading -----------------------------------------------------------------------------------------------
 

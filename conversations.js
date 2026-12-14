@@ -2,6 +2,7 @@ import { androidTranslator } from './android-bridge.js';
 import { safetyCode } from './chat-crypto.js';
 import { maxText, openChatStore } from './chat-store.js';
 import { createChatSync } from './chat-sync.js';
+import { addSticker, showStickers, validWebp } from './stickers.js';
 import { serverTranslator, translateText } from './translation.js';
 
 const blockedText = {
@@ -17,7 +18,7 @@ const delivery = {
 const onlineSetting = 'chatlingua.savedChatOnlineTranslation';
 
 export function createConversations({ t, interfaceLocale, sourceLocale, targetLocale, showOriginal, canCall, callContact,
-  onConnection = () => {}, onCalls = () => {}, clearNotification = () => {} }) {
+  openSettings = () => {}, onConnection = () => {}, onCalls = () => {}, clearNotification = () => {} }) {
   try {
     // On unless it was turned off by tapping the logo seven times.
     if (localStorage.getItem('chatlingua.savedChat') === '0') return;
@@ -87,8 +88,31 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   } else {
     make('p', 'Saved messages are translated on this device.', options);
   }
+  const picker = make('div', '', dialog);
+  picker.className = 'sticker-picker';
+  picker.id = 'conversation-stickers';
+  picker.setAttribute('role', 'dialog');
+  picker.setAttribute('aria-label', t('Stickers'));
+  picker.hidden = true;
+  const grid = make('div', '', picker);
+  grid.className = 'sticker-grid';
+  const empty = make('div', '', picker);
+  empty.className = 'sticker-empty';
+  empty.hidden = true;
+  make('p', 'No stickers yet. Add them in Settings.', empty);
+  // Settings are behind this dialog, so it has to close first.
+  button('Settings', empty, () => {
+    close();
+    openSettings();
+  });
   const form = make('form', '', dialog);
   const context = make('div', '', form);
+  const stickerButton = button('', form, () => (picker.hidden ? openPicker() : closePicker(true)));
+  stickerButton.className = 'sticker-toggle';
+  stickerButton.setAttribute('aria-label', t('Stickers'));
+  stickerButton.setAttribute('aria-expanded', 'false');
+  stickerButton.setAttribute('aria-controls', picker.id);
+  stickerButton.innerHTML = '<span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M8 14.5a5 5 0 0 0 8 0M9 9.5h.01M15 9.5h.01"/></svg></span>';
   const input = make('textarea', '', form);
   input.rows = 2;
   input.maxLength = maxText;
@@ -175,6 +199,9 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     Object.assign(active.draft, { text: input.value, mode: active.mode, message: active.message });
     saveDraft(active.contact.code, active.draft);
     viewport.content = defaultViewport;
+    closePicker();
+    active.observer?.disconnect();
+    for (const { row } of active.rows.values()) row.release?.();
     active.download.abort();
     for (const translator of active.translators.values()) translator.destroy();
     anchor.after(incoming);
@@ -185,10 +212,60 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     input.value = '';
     setMode();
   }
+  // Escape and Android's Back close the sticker picker before the conversation.
   dialog.addEventListener('cancel', event => {
     event.preventDefault();
-    close();
+    if (!picker.hidden) closePicker(true); else close();
   });
+  dialog.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || picker.hidden) return;
+    event.preventDefault();
+    closePicker(true);
+  });
+  let pickerUrls = [];
+  let pickerVersion = 0;
+  function closePicker(focus) {
+    pickerVersion++;
+    picker.hidden = true;
+    stickerButton.setAttribute('aria-expanded', 'false');
+    grid.replaceChildren();
+    for (const url of pickerUrls) URL.revokeObjectURL(url);
+    pickerUrls = [];
+    if (focus) stickerButton.focus();
+  }
+  async function openPicker() {
+    const screen = active;
+    const version = ++pickerVersion;
+    picker.hidden = false;
+    stickerButton.setAttribute('aria-expanded', 'true');
+    const shown = await showStickers({
+      grid, empty, label: t('Sticker'), stillOpen: () => version === pickerVersion && active === screen,
+      pick(sticker) {
+        closePicker();
+        sendSticker(screen, sticker);
+      },
+    });
+    if (!shown) return;
+    pickerUrls = shown.urls;
+    (shown.buttons[0] ?? empty.querySelector('button')).focus();
+  }
+  // Sends at once. A started reply is answered with the sticker; the text being written stays.
+  async function sendSticker(screen, sticker) {
+    const replyTo = screen.mode === 'reply' ? screen.message.id : undefined;
+    showError();
+    try {
+      await ready;
+      const data = new Uint8Array(await sticker.blob.arrayBuffer());
+      if (!validWebp(data)) throw new Error('Not a sticker');
+      await sync.sendFile(screen.contact.code, { kind: 'sticker', data, replyTo });
+      if (active !== screen) return;
+      if (replyTo && screen.message?.id === replyTo) setMode();
+      screen.scrollToEnd = true;
+      refresh();
+    } catch {
+      if (active === screen) showError('Sticker could not be sent.');
+    }
+  }
   function setMode(mode, message, persist = true) {
     context.replaceChildren();
     if (active) {
@@ -196,9 +273,12 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       active.message = message;
     }
     send.textContent = t(mode === 'edit' ? 'Save' : 'Send');
+    // Edits are for text only.
+    stickerButton.disabled = mode === 'edit';
+    if (mode === 'edit') closePicker();
     if (mode) {
       make('span', mode === 'edit' ? 'Editing message' : 'Replying to message', context);
-      if (mode === 'reply') make('blockquote', '', context).textContent = message.text;
+      if (mode === 'reply') make('blockquote', '', context).textContent = message.text ?? t('Sticker');
       button(mode === 'edit' ? 'Cancel editing' : 'Cancel reply', context, () => {
         if (mode === 'edit') input.value = '';
         setMode();
@@ -325,6 +405,78 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     });
   }
 
+  // Loads a row's file only once the row is close to being seen, so a long chat doesn't read all its stickers at once.
+  function whenNear(screen, row, load) {
+    if (!globalThis.IntersectionObserver) return load();
+    screen.observer ??= new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        screen.observer.unobserve(entry.target);
+        entry.target.load();
+      }
+    }, { root: log, rootMargin: '300px' });
+    row.load = load;
+    screen.observer.observe(row);
+  }
+
+  function renderSticker(row, body, message) {
+    const screen = active;
+    const mine = message.from === 'me';
+    row.classList.add('chat-file');
+    row.tabIndex = 0;
+    row.addEventListener('click', event => { if (!event.target.closest('button')) row.focus(); });
+    const actions = make('footer', '', row);
+    button('Reply', actions, () => setMode('reply', message));
+    const { waiting, gone } = message.file;
+    body.textContent = t(gone ? 'This file is no longer available.' : 'Loading…');
+    if (!mine && !waiting && !gone) {
+      button('Save sticker', actions, async () => {
+        showError();
+        try {
+          const data = await store.file(message.chat, message.from, message.id);
+          const result = data && await addSticker(data);
+          if (result !== 'added' && result !== 'duplicate') throw new Error('Not saved');
+          status.textContent = t('Sticker saved');
+        } catch {
+          showError('Could not import stickers.');
+        }
+      });
+    }
+    if (mine) {
+      button('Delete', actions, () => {
+        if (confirm(t('Delete this message for both of you?'))) act('remove', message.id);
+      });
+      if (['expired', 'failed'].includes(message.state)) button('Retry', actions, () => act('retry', message.id));
+    }
+    if (waiting || gone) return row;
+    let url;
+    let released = false;
+    row.release = () => {
+      released = true;
+      screen.observer?.unobserve(row);
+      if (url) URL.revokeObjectURL(url);
+      url = undefined;
+    };
+    whenNear(screen, row, async () => {
+      let data;
+      try { data = await store.file(message.chat, message.from, message.id); } catch { /* shown as unavailable */ }
+      if (released || active !== screen) return;
+      if (!data) {
+        body.textContent = t('This file is no longer available.');
+        return;
+      }
+      url = URL.createObjectURL(new Blob([data], { type: message.file.mime }));
+      const image = make('img');
+      image.className = 'chat-sticker';
+      image.alt = t('Sticker');
+      image.src = url;
+      const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 200;
+      body.replaceChildren(image);
+      if (follow) image.addEventListener('load', () => { log.scrollTop = log.scrollHeight; }, { once: true });
+    });
+    return row;
+  }
+
   function renderMessage(message, quoted) {
     const mine = message.from === 'me';
     const row = make('article');
@@ -345,14 +497,16 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     }
     if (message.replyTo && !message.deleted) {
       const quote = make('blockquote', '', row);
-      quote.textContent = quoted?.deleted ? t('Message deleted') : quoted?.text ?? t('Original message unavailable');
+      quote.textContent = quoted?.deleted ? t('Message deleted') : quoted?.file ? t('Sticker') : quoted?.text ?? t('Original message unavailable');
     }
     const body = make('div', '', row);
     body.dir = 'auto';
     body.textContent = message.deleted ? t('Message deleted')
       : message.kind === 'key-changed' ? t('Your contact’s encryption key changed.')
-      : message.kind === 'unreadable' ? t('This message could not be decrypted.') : message.text;
+      : message.kind === 'unreadable' ? t('This message could not be decrypted.')
+      : message.kind === 'unsupported' ? t('Update ChatLingua to see this.') : message.text;
     if (message.kind || message.deleted) return row;
+    if (message.file) return renderSticker(row, body, message);
 
     const original = make('div', '', row);
     original.className = 'chat-original';
@@ -434,11 +588,18 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         const row = old?.signature === signature ? old.row : renderMessage(message, quote);
         if (old && old.row === cursor && old.row !== row) old.row.replaceWith(row);
         else if (row !== cursor) log.insertBefore(row, cursor);
-        if (old && old.row !== row) old.row.remove();
+        if (old && old.row !== row) {
+          old.row.remove();
+          old.row.release?.();
+        }
         cursor = row.nextSibling;
         next.set(id, { row, signature });
       }
-      for (const [id, { row }] of screen.rows) if (!next.has(id)) row.remove();
+      for (const [id, { row }] of screen.rows) {
+        if (next.has(id)) continue;
+        row.remove();
+        row.release?.();
+      }
       screen.rows = next;
       if (loadingOlder) log.scrollTop = prevTop + log.scrollHeight - prevHeight;
       else if (follow || screen.scrollToEnd) log.scrollTop = log.scrollHeight;

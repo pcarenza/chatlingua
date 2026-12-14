@@ -5,7 +5,8 @@
 // App to server:
 //   hello          { device, key }                       must be first
 //   keys           { profile }                           asks for a contact's devices
-//   send           { id, to, device, body, quiet? }      one encrypted copy for one device; quiet: an edit or delete, so no notification
+//   send           { id, to, device, body, quiet?, file? } one encrypted copy for one device; quiet: an edit or delete, so no notification;
+//                                                         file: the message comes with a file (files.js), which must be completely uploaded
 //   visible        { visible }                           whether the app is on screen; if not, messages also make a notification
 //   received       { messages: [{ from, id }] }          only after saving them
 //   read           { messages: [{ from, id }] }
@@ -18,7 +19,7 @@
 //   receipts       { receipts: [{ id, to, device, state, at }] }
 //   read-saved     { messages }
 //   calls          {}                                    a call started or stopped ringing; the contact list says which
-//   error          { code, id?, profile?, devices?, retry? }
+//   error          { code, id?, profile?, devices?, retry? }   file-missing: no complete upload for this message
 // Receipt states: delivered, read, expired (waited too long), resend (that device is gone; encrypt for the new one).
 
 const codePattern = /^[a-f0-9]{12}$/;
@@ -175,7 +176,7 @@ export class MessageService {
     }, limits.confirmWithin));
   }
 
-  send(socket, state, { id, to, device, body, quiet }) {
+  send(socket, state, { id, to, device, body, quiet, file }) {
     if (!matches(uuidPattern, id) || !matches(codePattern, to) || !matches(uuidPattern, device)) return this.error(socket, 'invalid');
     const refuse = (code, details) => this.error(socket, code, { id, profile: to, ...details });
     if (typeof body === 'string' && body.length > limits.body) return refuse('too-long');
@@ -198,12 +199,16 @@ export class MessageService {
     // An empty list means this contact hasn't opened a version of the app with chat yet.
     if (!devices.some(target => target.id === device)) return refuse('device-changed', { devices });
     if (this.first('SELECT count(*) AS total FROM messages WHERE recipient = ?', to).total >= limits.waiting) return refuse('full');
+    // The message goes when its file does, so nobody is left with a message they can't open.
+    const upload = file === true && this.files?.complete(state.profile, id, to);
+    if (file === true && !upload) return refuse('file-missing');
     const retry = this.overLimit(state.profile, now);
     if (retry) return refuse('rate', { retry });
 
     if (receipt) this.sql.exec('DELETE FROM receipts WHERE sender = ? AND id = ? AND recipient = ? AND device = ?', ...copy);
     this.sql.exec(`INSERT INTO messages (id, sender, sender_device, sender_key, recipient, device, body, created, expires)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, state.profile, state.device, own.key, to, device, body, now, now + limits.messageLife);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, state.profile, state.device, own.key, to, device, body, now,
+      upload ? Math.min(upload.expires, now + limits.messageLife) : now + limits.messageLife);
     confirm(now);
     this.ctx.waitUntil(this.scheduleCleanup());
     this.deliver(to);
@@ -274,13 +279,15 @@ export class MessageService {
     const now = Date.now();
     this.sql.exec('DELETE FROM receipts WHERE expires <= ?', now);
     this.fail(this.all('DELETE FROM messages WHERE expires <= ? RETURNING *', now), 'expired');
+    this.files?.cleanUp(now);
     await this.scheduleCleanup();
   }
 
   async scheduleCleanup() {
-    const { next } = this.first('SELECT min(expires) AS next FROM (SELECT min(expires) AS expires FROM messages UNION ALL SELECT min(expires) FROM receipts)');
+    const { next: stored } = this.first('SELECT min(expires) AS next FROM (SELECT min(expires) AS expires FROM messages UNION ALL SELECT min(expires) FROM receipts)');
+    const next = [stored, this.files?.nextExpiry() ?? null].filter(time => time !== null).reduce((a, b) => Math.min(a, b), Infinity);
     // At most hourly, so a busy day doesn't turn into an alarm per message 30 days later.
-    if (next === null) return;
+    if (next === Infinity) return;
     const due = Math.max(next, Date.now() + 3_600_000);
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > due) await this.ctx.storage.setAlarm(due);
