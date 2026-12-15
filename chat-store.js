@@ -1,7 +1,7 @@
 // Saved chats on this device: the device's key, contacts' keys, message history and the sending queue.
 import { createIdentity, newFileKey } from './chat-crypto.js';
 import { openAndroidDatabase, openBrowserDatabase } from './chat-database.js';
-import { openFileStore } from './chat-files.js';
+import { openFileStore, openNativeFileStore } from './chat-files.js';
 import { validMediaName } from './media.js';
 
 export const maxText = 4000;
@@ -53,8 +53,9 @@ export async function openChatStore() {
   const bridge = globalThis.ChatLinguaAndroid;
   // Changes are on disk before this resolves, because a message is confirmed to the server right after.
   const { transact } = bridge?.chatCommit ? await openAndroidDatabase(bridge, browser) : browser;
-  // Files are always in IndexedDB. Chat records are JSON on Android, which can't hold bytes.
-  const files = await openFileStore();
+  // Files are in the Android app's own folder from 0.2.0 on, and in IndexedDB before that and in browsers.
+  const files = bridge?.fileWrite ? openNativeFileStore(bridge, await openFileStore()) : await openFileStore();
+  files.move?.().catch(() => {});
 
   const getOutbox = async (outbox, id) => (await outbox.by('id', id))[0];
   const record = (messages, chat, from, id) => messages.get([chat, from, id]);

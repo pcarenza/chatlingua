@@ -650,6 +650,13 @@ public final class MainActivity extends Activity {
         // Saved chats. These run off the main thread and return once the change is on disk.
         @JavascriptInterface public String chatRead(String query) { return ChatDatabase.get(MainActivity.this).read(query); }
         @JavascriptInterface public String chatCommit(String changes) { return ChatDatabase.get(MainActivity.this).commit(changes); }
+        // Their files: see ChatFiles.java.
+        @JavascriptInterface public boolean fileWrite(String name, double offset, String base64) { return ChatFiles.get(MainActivity.this).write(name, (long) offset, base64); }
+        @JavascriptInterface public boolean fileFinish(String name, double size) { return ChatFiles.get(MainActivity.this).finish(name, (long) size); }
+        @JavascriptInterface public double fileSize(String name) { return ChatFiles.get(MainActivity.this).size(name); }
+        @JavascriptInterface public String fileRead(String name, double offset, int length) { return ChatFiles.get(MainActivity.this).read(name, (long) offset, length); }
+        @JavascriptInterface public void fileDelete(String name) { ChatFiles.get(MainActivity.this).delete(name); }
+        @JavascriptInterface public String fileList() { return ChatFiles.get(MainActivity.this).list(); }
         @JavascriptInterface public String appVersion() {
             try {
                 android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);

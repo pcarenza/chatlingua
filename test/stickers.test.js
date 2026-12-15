@@ -25,7 +25,7 @@ async function until(check, what, attempts = 100) {
 }
 
 // Stands in for the Android app's database (ChatDatabase.java), kept in localStorage. See chat.test.js.
-function standIn() {
+function standIn(files = true) {
   const load = () => JSON.parse(localStorage.getItem('standIn')) ?? { revision: 0, records: [] };
   const order = (a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   window.ChatLinguaAndroid = {
@@ -50,7 +50,49 @@ function standIn() {
       localStorage.setItem('standIn', JSON.stringify(data));
       return 'true';
     },
+    // Chat files as in ChatFiles.java, kept in memory: { name: { bytes, saved } }, with part files as name + '.part'.
+    ...files && fileStandIn(),
   };
+  function fileStandIn() {
+    const files = window.standInFiles = {};
+    const valid = name => /^[a-f0-9]{12}\.(me|them)\.[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name) || bad();
+    const bad = () => { throw new Error('Bad name'); };
+    const decode = text => Array.from(atob(text), char => char.charCodeAt(0));
+    return {
+      fileWrite(name, offset, base64) {
+        valid(name);
+        const bytes = decode(base64);
+        if (bytes.length > 1_000_000) return false;
+        const current = offset === 0 ? [] : files[name + '.part']?.bytes ?? [];
+        if (offset !== current.length) return false;
+        files[name + '.part'] = { bytes: current.concat(bytes), saved: Date.now() };
+        return true;
+      },
+      fileFinish(name, size) {
+        valid(name);
+        const source = files[name + '.part'];
+        if (!source || source.bytes.length !== size || !size) return false;
+        delete files[name + '.part'];
+        files[name] = { ...source, saved: Date.now() };
+        return true;
+      },
+      fileSize: name => valid(name) && (files[name]?.bytes.length ?? -1),
+      fileRead(name, offset, length) {
+        valid(name);
+        const bytes = files[name]?.bytes.slice(offset, offset + length);
+        if (!bytes) return null;
+        let text = '';
+        for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.slice(i, i + 8192));
+        return btoa(text);
+      },
+      fileDelete(name) {
+        valid(name);
+        delete files[name];
+        delete files[name + '.part'];
+      },
+      fileList: () => JSON.stringify(Object.entries(files).filter(([name]) => !name.endsWith('.part')).map(([name, { saved }]) => ({ name, saved }))),
+    };
+  }
 }
 
 // A file that looks like a WebP to the app, with something recognisable inside.
@@ -1352,4 +1394,61 @@ test('a voice message stops at 5 minutes and is sent, and reaches someone who wa
   await start(back);
   await until(async () => (await players(back))[0]?.loaded, 'the recording on Ben’s screen', 300);
   assert.equal((await players(back))[0].name, '🎤 Voice message · 5:00');
+});
+
+test('the Android app keeps files in its own storage, in parts, and moves the ones from before', { ...options, timeout: 90_000 }, async () => {
+  const page = await (await browser.person())(base);
+  // The stand-in goes in under another name, so the page keeps using IndexedDB until the test switches.
+  await page.run(standIn);
+  await page.run(() => { window.standInBridge = window.ChatLinguaAndroid; delete window.ChatLinguaAndroid; });
+  const result = await page.run(async () => {
+    const { openFileStore, openNativeFileStore } = await import('/chat-files.js');
+    const chat = 'a1b2c3d4e5f6';
+    const ids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    const big = Uint8Array.from({ length: 2_500_001 }, (_, i) => (i * 7) % 256);
+    const small = Uint8Array.from([1, 2, 3]);
+    const same = (a, b) => Boolean(a && b) && a.length === b.length && a.every((value, i) => value === b[i]);
+    const old = await openFileStore();
+    await old.put(chat, 'them', ids[0], big);
+    await old.put(chat, 'me', ids[1], small);
+
+    const bridge = window.standInBridge;
+    const files = openNativeFileStore(bridge, old);
+    const before = same(await files.get(chat, 'them', ids[0]), big);
+    // A move that stops halfway finishes the next time.
+    const finish = bridge.fileFinish;
+    let calls = 0;
+    bridge.fileFinish = (...details) => { if (calls++ === 1) throw new Error('stopped'); return finish(...details); };
+    const stopped = await files.move().then(() => false, () => true);
+    bridge.fileFinish = finish;
+    await files.move();
+    const moved = [same(await files.get(chat, 'them', ids[0]), big), same(await files.get(chat, 'me', ids[1]), small)];
+    const leftInIndexedDB = (await old.olderThan(Infinity)).length;
+    const native = Object.keys(window.standInFiles).sort();
+
+    await files.put(chat, 'them', ids[2], big);
+    const writes = [];
+    const write = bridge.fileWrite;
+    bridge.fileWrite = (name, offset, base64) => { writes.push(offset); return write(name, offset, base64); };
+    await files.put(chat, 'them', ids[2], big);
+    bridge.fileWrite = write;
+    const roundTrip = same(await files.get(chat, 'them', ids[2]), big);
+    const older = (await files.olderThan(Date.now())).map(key => key.join('.')).sort();
+    await files.delete(chat, 'them', ids[2]);
+    const deleted = await files.get(chat, 'them', ids[2]);
+    const badName = await files.get('../../etc', 'them', ids[0]).then(() => 'read', () => 'refused');
+    return { before, stopped, moved, leftInIndexedDB, native, writes, roundTrip, older, deleted, badName,
+      expectedNative: [chat + '.me.' + ids[1], chat + '.them.' + ids[0]].sort(),
+      expectedOlder: [chat + '.me.' + ids[1], chat + '.them.' + ids[0], chat + '.them.' + ids[2]].sort() };
+  });
+  assert.equal(result.before, true, 'found in IndexedDB before the move');
+  assert.equal(result.stopped, true, 'the first move stopped');
+  assert.deepEqual(result.moved, [true, true], 'both files moved with the same bytes');
+  assert.equal(result.leftInIndexedDB, 0, 'nothing is left in IndexedDB');
+  assert.deepEqual(result.native, result.expectedNative);
+  assert.deepEqual(result.writes, [0, 1_000_000, 2_000_000], 'written in parts of 1,000,000 bytes');
+  assert.equal(result.roundTrip, true);
+  assert.deepEqual(result.older, result.expectedOlder);
+  assert.equal(result.deleted, undefined);
+  assert.equal(result.badName, 'refused');
 });

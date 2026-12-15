@@ -449,3 +449,44 @@ test('a call answered while the app is closed opens on the call', options, async
   assert.equal(await page.run(() => document.querySelector('#status').textContent), 'Call ended');
   await kill();
 });
+
+test('chat files are kept in the app’s own folder, survive losing the web storage, and older ones move there', options, async () => {
+  await reset();
+  let page = await open();
+  // A file from before 0.2.0, in IndexedDB.
+  const oldId = await page.run(async () => {
+    const { openFileStore } = await import('/chat-files.js');
+    const old = await openFileStore();
+    const id = crypto.randomUUID();
+    await old.put('a1b2c3d4e5f6', 'them', id, Uint8Array.from({ length: 1_500_000 }, (_, i) => i % 251));
+    old.close();
+    return id;
+  });
+  await openStore(page);
+  const id = await page.run(async () => {
+    const data = Uint8Array.from({ length: 2_200_000 }, (_, i) => (i * 3) % 256);
+    return (await store.addFile('a1b2c3d4e5f6', { kind: 'voice', mime: 'audio/webm', seconds: 9, data })).id;
+  });
+  const onDisk = async () => (await shell('run-as', app, 'ls', '-l', 'files/chat-files')).split('\n').slice(1).map(line => line.trim().split(/\s+/)).map(parts => [parts.at(-1), Number(parts[4])]);
+  await until(async () => (await onDisk()).length === 2, 'the old file to move');
+  assert.deepEqual(Object.fromEntries(await onDisk()), {
+    ['a1b2c3d4e5f6.me.' + id]: 2_200_000, ['a1b2c3d4e5f6.them.' + oldId]: 1_500_000,
+  });
+  await kill();
+
+  // Android or the WebView may clear the web storage on their own.
+  await shell('run-as', app, 'rm', '-rf', 'app_webview/Default/IndexedDB');
+  page = await open();
+  await openStore(page);
+  const check = await page.run(async (id, oldId) => {
+    const mine = await store.file('a1b2c3d4e5f6', 'me', id);
+    const theirs = await store.file('a1b2c3d4e5f6', 'them', oldId);
+    return [mine?.length, mine?.every((value, i) => value === (i * 3) % 256), theirs?.length, theirs?.every((value, i) => value === i % 251)];
+  }, id, oldId);
+  assert.deepEqual(check, [2_200_000, true, 1_500_000, true]);
+  const refused = await page.run(() => { try { ChatLinguaAndroid.fileSize('../shared_prefs/chatlingua.xml'); return false; } catch { return true; } });
+  assert.ok(refused, 'a name outside the folder is refused');
+  await page.run(id => store.deleteText('a1b2c3d4e5f6', id), id);
+  await until(async () => (await onDisk()).length === 1, 'the deleted file to go');
+  await kill();
+});

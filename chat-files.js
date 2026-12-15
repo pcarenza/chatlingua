@@ -38,3 +38,62 @@ export async function openFileStore() {
     }),
   };
 }
+
+// The files in the Android app's own storage (ChatFiles.java), with the same calls. The bytes cross the bridge as base64
+// in parts, so a big file never becomes one huge string. Files from before (in IndexedDB, passed as old) move over once,
+// in the background; until one has moved it is still found there.
+const part = 1_000_000;
+const nameOf = (chat, from, id) => chat + '.' + from + '.' + id;
+const toBase64 = bytes => {
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
+};
+const fromBase64 = text => Uint8Array.from(atob(text), char => char.charCodeAt(0));
+
+export function openNativeFileStore(bridge, old) {
+  const native = {
+    async put(chat, from, id, data) {
+      const name = nameOf(chat, from, id);
+      for (let offset = 0; offset < data.length || offset === 0; offset += part) {
+        if (!bridge.fileWrite(name, offset, toBase64(data.subarray(offset, offset + part)))) throw new Error('Not saved');
+        if (!data.length) break;
+      }
+      if (!bridge.fileFinish(name, data.length)) throw new Error('Not saved');
+    },
+    get(chat, from, id) {
+      const name = nameOf(chat, from, id);
+      const size = bridge.fileSize(name);
+      if (size < 0) return;
+      const data = new Uint8Array(size);
+      for (let offset = 0; offset < size; offset += part) {
+        const text = bridge.fileRead(name, offset, part);
+        if (text == null) return;
+        data.set(fromBase64(text), offset);
+      }
+      return data;
+    },
+  };
+  const store = {
+    close: () => old.close(),
+    put: async (chat, from, id, data) => native.put(chat, from, id, data),
+    get: async (chat, from, id) => native.get(chat, from, id) ?? await old.get(chat, from, id),
+    async delete(chat, from, id) {
+      bridge.fileDelete(nameOf(chat, from, id));
+      await old.delete(chat, from, id);
+    },
+    async olderThan(time) {
+      const here = JSON.parse(bridge.fileList()).filter(({ saved }) => saved <= time).map(({ name }) => name.split('.'));
+      return [...here, ...await old.olderThan(time)];
+    },
+    // Moves the files from before, one at a time. Safe to stop at any point and run again.
+    move: () => navigator.locks.request('chatlingua-file-move', async () => {
+      for (const [chat, from, id] of await old.olderThan(Infinity)) {
+        const data = await old.get(chat, from, id);
+        if (data && bridge.fileSize(nameOf(chat, from, id)) !== data.length) await native.put(chat, from, id, data);
+        await old.delete(chat, from, id);
+      }
+    }),
+  };
+  return store;
+}
