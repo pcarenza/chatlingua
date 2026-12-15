@@ -1,6 +1,6 @@
 import { androidTranslator } from './android-bridge.js';
 import { safetyCode } from './chat-crypto.js';
-import { maxText, openChatStore } from './chat-store.js';
+import { maxText, openChatStore, voiceMaxSeconds } from './chat-store.js';
 import { createChatSync } from './chat-sync.js';
 import { cleanMediaName, mediaFormat, mediaKind, mediaLabel, mediaTypes } from './media.js';
 import { addSticker, showStickers, validWebp } from './stickers.js';
@@ -141,6 +141,27 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   input.placeholder = t('Write a message');
   input.setAttribute('aria-label', input.placeholder);
   const send = make('button', 'Send', form);
+  // Stands where Send is while the text box is empty, as in WhatsApp.
+  const mic = button('', form, () => active && startRecording(active));
+  mic.className = 'voice-record';
+  mic.setAttribute('aria-label', t('Record a voice message'));
+  mic.innerHTML = '<span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>';
+  const recorderBar = make('div', '', form);
+  recorderBar.className = 'voice-recorder';
+  recorderBar.hidden = true;
+  const recordDot = make('span', '', recorderBar);
+  recordDot.className = 'voice-dot';
+  recordDot.setAttribute('aria-hidden', 'true');
+  const recordTime = make('span', '', recorderBar);
+  recordTime.setAttribute('role', 'timer');
+  button('Cancel', recorderBar, () => stopRecording(false));
+  const recordSend = button('Send', recorderBar, () => stopRecording(true));
+  recordSend.className = 'voice-send';
+  function updateVoice() {
+    const voice = !input.value.trim() && active?.mode !== 'edit';
+    send.hidden = voice;
+    mic.hidden = !voice;
+  }
   const error = make('p', '', dialog);
   error.setAttribute('role', 'alert');
   error.hidden = true;
@@ -216,6 +237,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   const viewport = document.querySelector('meta[name=viewport]');
   const defaultViewport = viewport.content;
   function close() {
+    stopRecording(false);
     if (!active) return;
     Object.assign(active.draft, { text: input.value, mode: active.mode, message: active.message });
     saveDraft(active.contact.code, active.draft);
@@ -303,6 +325,80 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       if (active === screen) showError(error?.name === 'QuotaExceededError' ? 'There is not enough space on this device.' : 'File could not be sent.');
     }
   }
+  // ---- Voice messages: recorded here and sent like a song ----
+  const voiceTypes = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'];
+  const clock = seconds => Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  let recording;
+  async function startRecording(screen) {
+    if (recording) return;
+    showError();
+    const mime = globalThis.MediaRecorder && voiceTypes.find(type => MediaRecorder.isTypeSupported(type));
+    if (!navigator.mediaDevices?.getUserMedia || !mime) return showError('This device can’t record voice messages.');
+    const current = recording = { screen, chunks: [], mime: mime.split(';')[0] };
+    form.classList.add('recording');
+    recorderBar.hidden = false;
+    recordTime.textContent = t('Starting the microphone…');
+    recordSend.disabled = true;
+    try {
+      current.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch {
+      if (recording !== current) return;
+      stopRecording(false);
+      return showError('ChatLingua could not use the microphone.');
+    }
+    // Cancelled while the microphone was starting.
+    if (recording !== current) return current.stream.getTracks().forEach(track => track.stop());
+    try {
+      current.recorder = new MediaRecorder(current.stream, { mimeType: mime, audioBitsPerSecond: 32_000 });
+      current.recorder.addEventListener('dataavailable', event => { if (event.data.size) current.chunks.push(event.data); });
+      current.recorder.addEventListener('stop', () => finishRecording(current));
+      current.recorder.start(1000);
+    } catch {
+      stopRecording(false);
+      return showError('This device can’t record voice messages.');
+    }
+    current.started = Date.now();
+    recordSend.disabled = false;
+    const tick = () => {
+      const seconds = Math.floor((Date.now() - current.started) / 1000);
+      recordTime.textContent = clock(Math.min(seconds, voiceMaxSeconds)) + ' / ' + clock(voiceMaxSeconds);
+      if (seconds >= voiceMaxSeconds) stopRecording(true);
+    };
+    tick();
+    current.timer = setInterval(tick, 250);
+    recordSend.focus();
+  }
+  // Ends the recording; the microphone is released at once. With send, the recording is sent once the recorder has finished.
+  function stopRecording(sendIt) {
+    const current = recording;
+    if (!current) return;
+    recording = undefined;
+    current.send = sendIt;
+    current.seconds = current.started ? Math.round((Date.now() - current.started) / 1000) : 0;
+    clearInterval(current.timer);
+    form.classList.remove('recording');
+    recorderBar.hidden = true;
+    if (current.recorder?.state === 'recording') current.recorder.stop();
+    current.stream?.getTracks().forEach(track => track.stop());
+    if (active === current.screen) (sendIt ? input : mic).focus();
+  }
+  async function finishRecording(current) {
+    const { screen } = current;
+    if (!current.send || active !== screen) return;
+    if (current.seconds < 1) return showError('The recording was too short.');
+    const replyTo = screen.mode === 'reply' ? screen.message.id : undefined;
+    try {
+      const blob = new Blob(current.chunks, { type: current.mime });
+      if (blob.size > mediaMaxBytes) return showError('Files in saved chat can be up to 10 MB.');
+      const data = new Uint8Array(await blob.arrayBuffer());
+      await ready;
+      const seconds = Math.min(voiceMaxSeconds, current.seconds);
+      await sync.sendFile(screen.contact.code, { kind: 'voice', mime: current.mime, seconds, data, replyTo });
+      sent(screen, replyTo);
+    } catch (error) {
+      if (active === screen) showError(error?.name === 'QuotaExceededError' ? 'There is not enough space on this device.' : 'Voice message could not be sent.');
+    }
+  }
   function sent(screen, replyTo) {
     if (active !== screen) return;
     if (replyTo && screen.message?.id === replyTo) setMode();
@@ -330,12 +426,14 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       if (mode === 'edit') input.value = message.text;
       input.focus();
     }
+    updateVoice();
     if (active && persist) {
       Object.assign(active.draft, { text: input.value, mode, message });
       saveDraft(active.contact.code, active.draft);
     }
   }
   input.addEventListener('input', () => {
+    updateVoice();
     if (!active) return;
     active.draft.text = input.value;
     saveDraft(active.contact.code, active.draft);
@@ -464,6 +562,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
 
   // The quote or reply preview of a sticker, sound or video.
   const fileLabel = file => file.kind === 'sticker' ? t('Sticker')
+    : file.kind === 'voice' ? '🎤 ' + t('Voice message') + ' · ' + clock(file.seconds)
     : mediaLabel({ format: file.mime === mediaTypes.mp4 ? 'mp4' : 'm4a', name: file.name });
 
   // A sticker, sound or video. When the message changes, the row is updated in place by row.update, so that a player which is
@@ -561,7 +660,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         player.controls = true;
         player.playsInline = true;
         player.preload = 'metadata';
-        player.setAttribute('aria-label', current.file.name);
+        player.setAttribute('aria-label', current.file.name ?? fileLabel(current.file));
         // One at a time.
         player.addEventListener('play', () => {
           for (const other of log.querySelectorAll('.chat-media')) if (other !== player) other.pause();
@@ -769,6 +868,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   });
 
   function show(contact) {
+    stopRecording(false);
     if (!ready) initialize();
     const draft = drafts.get(contact.code) || loadDraft(contact.code);
     drafts.set(contact.code, draft);
@@ -785,6 +885,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     dialog.showModal();
     setMode(draft?.mode, draft?.message, false);
     input.value = draft?.text || '';
+    updateVoice();
     input.focus();
     refresh();
   }

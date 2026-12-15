@@ -59,6 +59,13 @@ Import cancelled.|Importación cancelada.|Importation annulée.|Importação can
 Could not import stickers.|No se pudieron importar los stickers.|Impossible d’importer les stickers.|Não foi possível importar as figurinhas.
 No stickers yet. Add them in Settings.|Aún no hay stickers. Añádelos en Ajustes.|Pas encore de stickers. Ajoutez-en dans les réglages.|Ainda não há figurinhas. Adicione-as nas Configurações.
 Sticker could not be received.|No se pudo recibir el sticker.|Impossible de recevoir le sticker.|Não foi possível receber a figurinha.
+Record a voice message|Grabar un mensaje de voz|Enregistrer un message vocal|Gravar uma mensagem de voz
+Voice message|Mensaje de voz|Message vocal|Mensagem de voz
+Starting the microphone…|Iniciando el micrófono…|Démarrage du micro…|Iniciando o microfone…
+The recording was too short.|La grabación fue demasiado corta.|L’enregistrement était trop court.|A gravação foi muito curta.
+ChatLingua could not use the microphone.|ChatLingua no pudo usar el micrófono.|ChatLingua n’a pas pu utiliser le micro.|O ChatLingua não conseguiu usar o microfone.
+This device can’t record voice messages.|Este dispositivo no puede grabar mensajes de voz.|Cet appareil ne peut pas enregistrer de messages vocaux.|Este dispositivo não consegue gravar mensagens de voz.
+Voice message could not be sent.|No se pudo enviar el mensaje de voz.|Impossible d’envoyer le message vocal.|Não foi possível enviar a mensagem de voz.
 Send music or video|Enviar música o vídeo|Envoyer de la musique ou une vidéo|Enviar música ou vídeo
 Sending… {percent}%|Enviando… {percent} %|Envoi… {percent} %|Enviando… {percent}%
 Receiving… {percent}%|Recibiendo… {percent} %|Réception… {percent} %|Recebendo… {percent}%

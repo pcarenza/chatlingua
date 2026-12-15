@@ -495,9 +495,17 @@ body.in-call .app-update { display: none; }
 .conversation form { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: .5rem; }
 .conversation form div { grid-column: 1 / -1; }
 .conversation form div:empty { display: none; }
-.conversation .sticker-toggle, .conversation .media-attach { display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; }
-.conversation .sticker-toggle .icon, .conversation .media-attach .icon { display: grid; width: 24px; height: 24px; }
-.conversation .sticker-toggle .icon svg, .conversation .media-attach .icon svg { width: 100%; height: 100%; }
+.conversation .voice-record[hidden], .conversation button[hidden] { display: none; }
+.conversation form.recording > :not(div) { display: none; }
+.voice-recorder { display: flex; align-items: center; gap: .6rem; }
+.voice-recorder[hidden] { display: none; }
+.voice-recorder [role=timer] { flex: 1; font-variant-numeric: tabular-nums; }
+.voice-dot { width: .75rem; height: .75rem; border-radius: 50%; background: #d93025; animation: voice-dot 1s ease-in-out infinite alternate; }
+@media (prefers-reduced-motion: reduce) { .voice-dot { animation: none; } }
+@keyframes voice-dot { to { opacity: .3; } }
+.conversation .sticker-toggle, .conversation .media-attach, .conversation .voice-record { display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; }
+.conversation .sticker-toggle .icon, .conversation .media-attach .icon, .conversation .voice-record .icon { display: grid; width: 24px; height: 24px; }
+.conversation .sticker-toggle .icon svg, .conversation .media-attach .icon svg, .conversation .voice-record .icon svg { width: 100%; height: 100%; }
 .conversation .sticker-empty button, .conversation .chat-file footer button { min-height: 44px; min-width: 44px; }
 .conversation textarea { padding: .5rem; resize: vertical; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 

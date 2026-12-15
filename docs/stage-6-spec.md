@@ -1,6 +1,6 @@
 # Stage 6: stickers, sound and video in saved chat
 
-Peter approved the choices below on 2026-12-13. Built in three parts: **6.1 stickers** (this spec in full), 6.2 sound and video, 6.3 native file storage on Android (0.2.0).
+Peter approved the choices below on 2026-12-13. Built in three parts: **6.1 stickers** (this spec in full), 6.2 sound and video, 6.3 native file storage on Android (0.2.0). Added 2026-12-14: **6.4 voice messages**, recorded in saved chat with a hold-to-record or tap-to-record button and sent like 6.2 files. Not designed yet; to decide with Peter: the recording format (Chrome and Android record WebM/Opus, which 6.2 does not accept yet), the longest recording, and whether it comes before or after 6.3.
 
 ## Choices
 

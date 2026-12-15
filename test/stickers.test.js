@@ -416,7 +416,7 @@ async function screens({ viewport } = {}) {
   await Promise.all([setupAna.close(), setupBen.close()]);
   const [ana, ben] = await Promise.all([openAna(base, { viewport }), openBen(base, { viewport })]);
   const screen = {
-    ana, ben, anaCode, benCode,
+    ana, ben, anaCode, benCode, openAna, openBen,
     // Real images in a person's library, so they can be shown.
     library: (page, colors) => page.run(async colors => {
       const { addSticker } = await import('/stickers.js');
@@ -1228,4 +1228,128 @@ test('a file and a sticker sent in a call show up for both people', { ...options
   }), 'the sticker picker');
   const stickers = page => page.run(() => [...document.querySelectorAll('#chat-messages .chat-sticker')].filter(image => image.complete && image.naturalWidth > 0).length);
   await until(async () => await stickers(host) === 1 && await stickers(guest) === 1, 'the sticker on both sides');
+});
+
+test('voice messages are checked strictly', options, async () => {
+  const page = await openTab(await browser.person());
+  await page.run(() => chat.sync.stop());
+  const results = await page.run(async () => {
+    const { store } = chat;
+    const at = Date.now();
+    const voice = { key: 'A'.repeat(43), size: 100, mime: 'audio/webm', seconds: 12 };
+    let later = 0;
+    const receive = payload => store.receive('c', { id: crypto.randomUUID(), key: 'k', at: at + later++, payload }).then(() => {});
+    for (const mime of ['audio/webm', 'audio/mp4', 'audio/ogg']) await receive({ type: 'file', kind: 'voice', at, file: { ...voice, mime } });
+    await receive({ type: 'file', kind: 'voice', at, file: { ...voice, seconds: 300, size: 10_000_000 } });
+    await receive({ type: 'file', kind: 'voice', at, file: { ...voice, mime: 'audio/mpeg' } });
+    await receive({ type: 'file', kind: 'voice', at, file: { ...voice, mime: 'audio/webm;codecs=opus' } });
+    await receive({ type: 'file', kind: 'voice', at, file: { ...voice, seconds: 0 } });
+    await receive({ type: 'file', kind: 'voice', at, file: { ...voice, seconds: 301 } });
+    await receive({ type: 'file', kind: 'voice', at, file: { ...voice, seconds: 1.5 } });
+    await receive({ type: 'file', kind: 'voice', at, file: { ...voice, seconds: '12' } });
+    await receive({ type: 'file', kind: 'voice', at, file: { ...voice, size: 10_000_001 } });
+    await receive({ type: 'file', kind: 'voice', at, file: { key: voice.key, size: 100, mime: 'audio/webm' } });
+    await receive({ type: 'file', kind: 'voice', at, file: { ...voice, name: 'voice.webm' } });
+    await receive({ type: 'file', kind: 'audio', at, file: { ...voice, mime: 'audio/mp4' } });
+    const history = await store.history('c');
+    return history.filter(({ kind }) => kind !== 'key-changed').map(({ kind, file }) => kind ?? (file && 'file'));
+  });
+  assert.deepEqual(results, [...Array(4).fill('file'), ...Array(10).fill('unreadable')]);
+});
+
+// Counts the microphones that are open on a page.
+const trackMicrophones = page => page.run(() => {
+  window.microphones = [];
+  const { getUserMedia } = MediaDevices.prototype;
+  MediaDevices.prototype.getUserMedia = async function (...details) {
+    const stream = await getUserMedia.apply(this, details);
+    microphones.push(...stream.getAudioTracks());
+    return stream;
+  };
+});
+const openMicrophones = page => page.run(() => microphones.filter(track => track.readyState === 'live').length);
+const voiceButtons = page => page.run(() => ['.voice-record', 'form > button:not([class])', '.voice-recorder']
+  .map(selector => document.querySelector('.conversation ' + selector).checkVisibility()));
+const recorder = (page, name) => page.run(name => [...document.querySelectorAll('.conversation .voice-recorder button')].find(button => button.textContent === name).click(), name);
+const recordingTime = page => page.run(() => document.querySelector('.conversation .voice-recorder [role=timer]').textContent);
+const record = async (page, seconds) => {
+  await page.run(() => document.querySelector('.conversation .voice-record').click());
+  await until(async () => /^0:00 \/ 5:00$/.test(await recordingTime(page)), 'the recording to start');
+  await sleep(seconds * 1000);
+};
+
+test('the conversation screen records a voice message, sends it as a reply, and plays it on both screens', { ...options, timeout: 150_000 }, async () => {
+  const { ana, ben, start, connected, write, act } = await screens();
+  await Promise.all([trackMicrophones(ana), start(ana), start(ben)]);
+  await Promise.all([connected(ana), connected(ben)]);
+
+  // The microphone stands where Send is while there is no text, and not while editing.
+  assert.deepEqual(await voiceButtons(ana), [true, false, false]);
+  const size = await ana.run(() => {
+    const { width, height } = document.querySelector('.conversation .voice-record').getBoundingClientRect();
+    return width >= 44 && height >= 44;
+  });
+  assert.ok(size, 'at least 44 px');
+  await ana.run(() => {
+    const input = document.querySelector('.conversation textarea');
+    input.value = 'hello';
+    input.dispatchEvent(new Event('input'));
+  });
+  assert.deepEqual(await voiceButtons(ana), [false, true, false]);
+  await write(ana, 'hello');
+  await until(async () => (await voiceButtons(ana))[0], 'the microphone after sending');
+  await until(() => ben.run(() => document.querySelectorAll('.conversation .chat-message').length === 1), 'the text');
+  await act(ana, 'Edit');
+  assert.deepEqual(await voiceButtons(ana), [false, true, false], 'no microphone while editing');
+  await ana.run(() => [...document.querySelectorAll('.conversation form div button')].find(button => button.textContent === 'Cancel editing').click());
+  await ana.run(() => { document.querySelector('.conversation textarea').value = ''; document.querySelector('.conversation textarea').dispatchEvent(new Event('input')); });
+
+  // Cancel sends nothing and lets go of the microphone; so does a recording under a second.
+  await record(ana, 1.5);
+  assert.deepEqual(await voiceButtons(ana), [false, false, true], 'only the recorder while recording');
+  assert.equal(await openMicrophones(ana), 1);
+  await recorder(ana, 'Cancel');
+  assert.equal(await openMicrophones(ana), 0, 'the microphone is released');
+  await record(ana, 0);
+  await recorder(ana, 'Send');
+  await until(async () => await errorText(ana) === 'The recording was too short.', 'the too-short text');
+  assert.equal(await openMicrophones(ana), 0);
+
+  // Ben replies to the text with a voice message.
+  await act(ben, 'Reply');
+  await record(ben, 2.2);
+  await recorder(ben, 'Send');
+  await until(async () => (await players(ana)).length === 1 && (await players(ben)).length === 1, 'the players');
+  await until(async () => [...await players(ana), ...await players(ben)].every(player => player.loaded), 'the recordings to load');
+  for (const screen of [ana, ben]) {
+    assert.deepEqual((await players(screen)).map(({ loaded, ...rest }) => rest), [
+      { tag: 'AUDIO', label: '🎤 Voice message · 0:02', controls: true, preload: 'metadata', inline: true, name: '🎤 Voice message · 0:02' },
+    ]);
+  }
+  const quoted = await ana.run(() => document.querySelector('.conversation article:last-child blockquote')?.textContent);
+  assert.equal(quoted, 'hello', 'it answers the text');
+  assert.equal(await ana.run(() => document.querySelector('.conversation .chat-media').play().then(() => true, () => false)), true, 'it plays');
+  assert.equal(await errorText(ben), '');
+});
+
+test('a voice message stops at 5 minutes and is sent, and reaches someone who was away', { ...options, timeout: 150_000 }, async () => {
+  const { ana, ben, openBen, start, connected } = await screens();
+  await ben.close();
+  await start(ana);
+  await connected(ana);
+  await record(ana, 1);
+  // Five minutes later.
+  await ana.run(() => {
+    const now = window.realNow = Date.now;
+    Date.now = () => now() + 299_000;
+  });
+  await until(async () => (await players(ana)).length === 1, 'the recording to stop and be sent');
+  assert.equal(await ana.run(() => document.querySelector('.conversation .voice-recorder').hidden), true);
+  assert.equal((await players(ana))[0].name, '🎤 Voice message · 5:00');
+  await ana.run(() => { Date.now = window.realNow; });
+
+  const back = await openBen(base);
+  await start(back);
+  await until(async () => (await players(back))[0]?.loaded, 'the recording on Ben’s screen', 300);
+  assert.equal((await players(back))[0].name, '🎤 Voice message · 5:00');
 });

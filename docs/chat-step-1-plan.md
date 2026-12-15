@@ -87,7 +87,7 @@ Each stage can be tested alone. Chat was behind a hidden setting until stage 5. 
 | 3. Conversation screen | `conversations.js`, Message button, unread counts, ticks, translation, four languages | Two browser profiles can chat with one of them offline | 1–2 sessions |
 | 4. Safe storage and notifications | Native SQLite, Back button, 30-day history, ringing over the WebSocket, push changes, Android 0.1.7 and 0.1.9. See the stage 4 plan | No message is lost when the app is swiped away, a closed phone is notified, and tapping opens the right chat | 3–4 sessions |
 | 5. Real use | Two-phone test, fixes, turn it on | A few days of use with no lost or repeated messages | 1 session |
-| 6. Rich chat (asked for by Peter, 2026-12-13; not planned in detail) | Saved chat works like the in-call chat: stickers, and sound and video that play inside the conversation | To be agreed | To be estimated |
+| 6. Rich chat (asked for by Peter, 2026-12-13; not planned in detail) | Saved chat works like the in-call chat: stickers, and sound and video that play inside the conversation; then voice messages recorded in the chat (6.4, asked for by Peter, 2026-12-14) | To be agreed | To be estimated |
 
 Afterwards, calls with a saved contact can use the same conversation, so call chat is kept too.
 
