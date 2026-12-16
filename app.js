@@ -457,13 +457,14 @@ globalThis.chatlinguaOpenChat = code => {
 const initialOf = label => ([...label.trim()][0] ?? '?').toLocaleUpperCase(interfaceLocale);
 
 function showUnreadContacts() {
-  for (const line of get('contact-list').querySelectorAll('.contact-line')) {
+  for (const message of get('contact-list').querySelectorAll('.contact-message')) {
+    const line = message.parentElement.querySelector('.contact-line');
     const name = line.querySelector('.contact-name').textContent;
-    const count = conversations?.unread(line.dataset.code) ?? 0;
-    const badge = line.querySelector('.badge');
+    const count = conversations.unread(line.dataset.code);
+    const badge = message.querySelector('.badge');
     badge.hidden = !count;
     badge.textContent = count || '';
-    line.setAttribute('aria-label', count ? t('{name}, {count} unread', { name, count }) : name);
+    message.setAttribute('aria-label', count ? t('Message {name}, {count} unread', { name, count }) : t('Message {name}', { name }));
   }
 }
 
@@ -565,18 +566,35 @@ function renderContacts(state) {
       name.className = 'contact-name';
       name.dir = 'auto';
       name.textContent = contact.label;
-      const unread = document.createElement('span');
-      unread.className = 'badge';
-      unread.setAttribute('aria-hidden', 'true');
-      line.append(initial, name, unread);
+      line.append(initial, name);
       line.addEventListener('click', () => openProfile(contact.code));
       item.append(line);
+      const shortcut = (className, label, shape, action) => {
+        const node = document.createElement('button');
+        node.type = 'button';
+        node.className = 'contact-shortcut ' + className;
+        node.setAttribute('aria-label', label);
+        node.innerHTML = icon(shape);
+        node.addEventListener('click', action);
+        item.append(node);
+        return node;
+      };
+      if (conversations) {
+        const unread = document.createElement('span');
+        unread.className = 'badge';
+        unread.setAttribute('aria-hidden', 'true');
+        shortcut('contact-message', t('Message {name}', { name: contact.label }),
+          '<path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/>', () => conversations.open(contact.code)).append(unread);
+      }
+      shortcut('contact-call', t('Call {name}', { name: contact.label }),
+        '<rect x="2" y="6" width="13" height="12" rx="3"/><path d="m15 10.5 7-4v11l-7-4"/>', () => start({ contact }));
       return item;
     }));
     if (focused) list.querySelector(`[data-code="${focused}"]`)?.focus();
     // Someone without contacts needs the form first.
     if (!state.contacts.length) get('contact-add').open = true;
   }
+  for (const dial of list.querySelectorAll('.contact-call')) dial.disabled = Boolean(call) || ui.start.disabled;
   showUnreadContacts();
   updateProfile();
   showIncoming();

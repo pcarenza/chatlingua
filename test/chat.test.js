@@ -474,14 +474,14 @@ test('conversation screen shows offline delivery, unread counts and read ticks',
   await write(ana, 'Sent while Ben was away');
   await until(() => receipt(ana, 'sent'), 'the offline message has one tick');
   const back = await openBen(base);
-  await until(() => back.run(() => document.querySelector('.contact-line .badge')?.textContent === '1'), 'unread badge');
+  await until(() => back.run(() => document.querySelector('.contact-message .badge')?.textContent === '1'), 'unread badge');
   await start(back);
   await until(() => seen(back, 'Sent while Ben was away'), 'offline message in the screen');
   const safety = page => page.run(() => document.querySelector('.conversation details p').textContent);
   assert.match(await safety(back), /^(\d{5} ){7}\d{5}$/);
   assert.equal(await safety(back), await safety(ana));
   await until(() => receipt(ana, 'read'), 'read receipt in the screen');
-  await until(() => back.run(() => document.querySelector('.conversation-open').textContent === 'Message' && document.querySelector('.contact-line .badge').hidden), 'cleared unread badge');
+  await until(() => back.run(() => document.querySelector('.conversation-open').textContent === 'Message' && document.querySelector('.contact-message .badge').hidden), 'cleared unread badge');
 
   await back.run(() => [...document.querySelectorAll('.conversation article:last-child button')]
     .find(button => button.textContent === 'Reply').click());
@@ -687,6 +687,16 @@ test('each contact has one line that opens a profile page to rename, remove or c
   assert.deepEqual(await shown(), [['Friend'], false]);
   assert.ok(await page.run(() => document.querySelector('#contacts').getBoundingClientRect().bottom
     <= document.querySelector('.layout').getBoundingClientRect().top), 'contacts are above the room');
+
+  // The shortcuts skip the profile page.
+  assert.deepEqual(await page.run(async () => {
+    const opened = () => [...document.querySelectorAll('dialog[open]')].map(({ className }) => className);
+    document.querySelector('.contact-message').click();
+    const chat = [...opened(), document.querySelector('.conversation h2').textContent];
+    document.querySelector('.conversation header button:last-child').click();
+    return [chat, opened(), [...document.querySelectorAll('.contact-shortcut')].map(node =>
+      [node.getAttribute('aria-label'), node.disabled, node.offsetWidth >= 44 && node.offsetHeight >= 44])];
+  }), [['conversation', 'Friend'], [], [['Message Friend', false, true], ['Call Friend', false, true]]]);
 
   await page.run(() => document.querySelector('.contact-line').click());
   assert.deepEqual(await page.run(() => [...document.querySelectorAll('#profile-name, #profile-code, .profile-actions button')].map(node => node.textContent)),

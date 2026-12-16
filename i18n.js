@@ -203,7 +203,6 @@ Get my contact code|Obtener mi código de contacto|Obtenir mon code de contact|O
 Your contact code|Tu código de contacto|Votre code de contact|Seu código de contato
 Copy|Copiar|Copier|Copiar
 Add contact or share code|Añadir contacto o compartir código|Ajouter ou partager un code|Adicionar contato ou código
-{name}, {count} unread|{name}, {count} sin leer|{name}, {count} non lus|{name}, {count} não lidas
 Contact name|Nombre del contacto|Nom du contact|Nome do contato
 Contact code|Código de contacto|Code du contact|Código do contato
 Save contact|Guardar contacto|Enregistrer le contact|Salvar contato

@@ -121,11 +121,8 @@ test('rings, declines, hang-ups and answers reach open apps within two seconds',
   };
   const both = async shown => (await Promise.all(tabs.map(ringing))).every(value => value === shown);
   const dial = async () => {
-    await until(() => ana.run(() => !!document.querySelector('.contact-line') && !document.querySelector('#start').disabled), 'the Call button');
-    await ana.run(() => {
-      document.querySelector('.contact-line').click();
-      document.querySelector('#profile-call').click();
-    });
+    await until(() => ana.run(() => document.querySelector('.contact-call')?.disabled === false), 'the Call button');
+    await ana.run(() => document.querySelector('.contact-call').click());
     await until(async () => await statusOf(ana) === 'Ringing', 'the call to start');
   };
 

@@ -509,11 +509,12 @@ body.in-call .app-update { display: none; }
 .contacts { margin-bottom: 1.4rem; padding: 1.15rem; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); }
 .contacts h2 { margin-bottom: .6rem; font-size: 1.4rem; letter-spacing: -.02em; }
 #contact-list { list-style: none; margin: 0; padding: 0; }
+#contact-list li { display: flex; align-items: center; gap: .5rem; }
 #contact-list li + li { border-top: 1px solid var(--line); }
-.contact-line { display: flex; align-items: center; gap: .85rem; width: 100%; min-height: 64px; padding: .5rem; border: 0; border-radius: 12px; background: none; text-align: start; font-size: 1.1rem; }
-.contact-line::after { content: ""; flex: none; width: .5rem; height: .5rem; margin-inline-end: .25rem; border: solid var(--muted); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.contact-line { display: flex; align-items: center; gap: .85rem; flex: 1; min-width: 0; min-height: 64px; padding: .5rem; border: 0; border-radius: 12px; background: none; text-align: start; font-size: 1.1rem; }
 .contact-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.contact-line .badge { position: static; flex: none; padding-inline: .4rem; border-radius: 99px; color: #fff; text-align: center; }
+.contact-shortcut { position: relative; display: grid; place-items: center; flex: none; width: 48px; height: 48px; padding: 0; border-radius: 50%; color: var(--accent); }
+.contact-shortcut .badge { top: -4px; right: -4px; }
 .contact-initial { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: #373c66; color: var(--accent); font-weight: 700; }
 #contact-add summary { display: flex; align-items: center; min-height: 44px; padding-inline: .5rem; color: var(--accent); font-weight: 600; cursor: pointer; padding-block: .35rem; }
 #contact-add summary::before { content: "+"; width: 44px; margin-inline-end: .85rem; text-align: center; font-size: 1.4rem; }

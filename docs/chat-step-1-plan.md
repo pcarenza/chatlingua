@@ -94,8 +94,8 @@ Afterwards, calls with a saved contact can use the same conversation, so call ch
 ### Later list (asked for by Peter, 2026-12-14; nothing designed, start each only when he asks)
 - Photos and GIFs in saved chat.
 - Profile pictures.
-- Contacts list further up the main page and more prominent.
-- One line per contact on the main page; tapping the line opens that contact's profile page.
+- Done 2026-12-16: contacts list further up the main page and more prominent.
+- Done 2026-12-16: one line per contact on the main page; tapping the line opens that contact's profile page.
 - People can choose their own contact code. Peter's decision: the chosen code is a second name that points to the real 12-character code, which stays as it is and keeps working. Still to settle when it is built: which characters and length are allowed, first come first served, and whether a chosen code can be changed or freed again.
 
 To decide before stage 6: in a call, files go straight from one device to the other, because both are there. In saved chat the other person may be offline, so encrypted files have to wait on a server. That needs file storage, a size limit and a time limit that stay within the free plan.
