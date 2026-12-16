@@ -48,9 +48,10 @@ test('a call answered from its notification shows that it is connecting, and con
   await ben.close();
 
   const caller = await openAna(base);
-  await until(() => caller.run(() => !!document.querySelector('#contact-list button')), 'the contact');
+  await until(() => caller.run(() => !!document.querySelector('.contact-line')), 'the contact');
   const calling = await caller.run(() => {
-    document.querySelector('#contact-list button').click();
+    document.querySelector('.contact-line').click();
+    document.querySelector('#profile-call').click();
     return [document.body.classList.contains('in-call'), document.querySelector('#stage-title').textContent];
   });
   assert.deepEqual(calling, [true, 'Calling Ben'], 'the call screen opens with the tap');
@@ -120,8 +121,11 @@ test('rings, declines, hang-ups and answers reach open apps within two seconds',
   };
   const both = async shown => (await Promise.all(tabs.map(ringing))).every(value => value === shown);
   const dial = async () => {
-    await until(() => ana.run(() => document.querySelector('#contact-list button')?.disabled === false), 'the Call button');
-    await ana.run(() => document.querySelector('#contact-list button').click());
+    await until(() => ana.run(() => !!document.querySelector('.contact-line') && !document.querySelector('#start').disabled), 'the Call button');
+    await ana.run(() => {
+      document.querySelector('.contact-line').click();
+      document.querySelector('#profile-call').click();
+    });
     await until(async () => await statusOf(ana) === 'Ringing', 'the call to start');
   };
 

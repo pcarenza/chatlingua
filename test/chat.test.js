@@ -445,6 +445,7 @@ test('conversation screen shows offline delivery, unread counts and read ticks',
 
   const [ana, ben] = await Promise.all([openAna(base), openBen(base)]);
   const start = page => until(() => page.run(() => {
+    document.querySelector('.contact-line')?.click();
     const button = document.querySelector('.conversation-open');
     button?.click();
     return !!button;
@@ -473,14 +474,14 @@ test('conversation screen shows offline delivery, unread counts and read ticks',
   await write(ana, 'Sent while Ben was away');
   await until(() => receipt(ana, 'sent'), 'the offline message has one tick');
   const back = await openBen(base);
-  await until(() => back.run(() => document.querySelector('.conversation-open')?.textContent === 'Message (1)'), 'unread badge');
+  await until(() => back.run(() => document.querySelector('.contact-line .badge')?.textContent === '1'), 'unread badge');
   await start(back);
   await until(() => seen(back, 'Sent while Ben was away'), 'offline message in the screen');
   const safety = page => page.run(() => document.querySelector('.conversation details p').textContent);
   assert.match(await safety(back), /^(\d{5} ){7}\d{5}$/);
   assert.equal(await safety(back), await safety(ana));
   await until(() => receipt(ana, 'read'), 'read receipt in the screen');
-  await until(() => back.run(() => document.querySelector('.conversation-open').textContent === 'Message'), 'cleared unread badge');
+  await until(() => back.run(() => document.querySelector('.conversation-open').textContent === 'Message' && document.querySelector('.contact-line .badge').hidden), 'cleared unread badge');
 
   await back.run(() => [...document.querySelectorAll('.conversation article:last-child button')]
     .find(button => button.textContent === 'Reply').click());
@@ -568,6 +569,7 @@ test('phone chat toggle, incoming call controls and draft restoration', { ...opt
     };
   } });
   await until(() => phone.run(() => !!document.querySelector('#contact-list li')), 'saved contact');
+  await phone.run(() => document.querySelector('.contact-line').click());
   assert.deepEqual(await phone.run(async () => [
     !!document.querySelector('.conversation-open'), chatSockets,
     (await indexedDB.databases()).some(db => db.name === 'chatlingua-chat'),
@@ -586,7 +588,10 @@ test('phone chat toggle, incoming call controls and draft restoration', { ...opt
       rect.width > 0 && rect.height > 0,
     ];
   }), [true, 'Saved chat is on.', true, true]);
-  await until(() => phone.run(() => !!document.querySelector('.conversation-open')), 'logo enabled chat');
+  await until(() => phone.run(() => {
+    document.querySelector('.contact-line')?.click();
+    return !!document.querySelector('.conversation-open');
+  }), 'logo enabled chat');
   await phone.run(() => {
     document.querySelector('.conversation-open').click();
     document.querySelector('.conversation textarea').value = 'Unsent draft';
@@ -627,11 +632,12 @@ test('Back on Android closes one thing at a time and leaves calls alone', option
     window.handled = [];
     window.ChatLinguaAndroid = { handleBack: value => handled.push(value) };
   } });
-  await until(() => page.run(() => !!document.querySelector('.conversation-open')), 'the contact');
+  await until(() => page.run(() => !!document.querySelector('.contact-line')), 'the contact');
   assert.deepEqual(await page.run(() => [handled, androidBack()]), [[], false], 'Android keeps Back while nothing is open');
 
   assert.deepEqual(await page.run(async () => {
     const opened = () => [...document.querySelectorAll('dialog[open]')].map(({ className }) => className);
+    document.querySelector('.contact-line').click();
     document.querySelector('.conversation-open').click();
     const input = document.querySelector('.conversation textarea');
     input.value = 'Not sent';
@@ -643,9 +649,11 @@ test('Back on Android closes one thing at a time and leaves calls alone', option
     await new Promise(resolve => setTimeout(resolve));
     const whileOpen = handled.at(-1);
     androidBack();
+    androidBack();
+    const closedAll = opened();
     await new Promise(resolve => setTimeout(resolve));
-    return [before, closed, after, draft, whileOpen, handled.at(-1)];
-  }), [['conversation'], true, [], 'Not sent', true, false]);
+    return [before, closed, after, draft, whileOpen, closedAll, handled.at(-1)];
+  }), [['contact-profile', 'conversation'], true, ['contact-profile'], 'Not sent', true, [], false]);
 
   // In a call: settings, then effects, then stickers, then the chat, and then nothing that ends the call.
   assert.deepEqual(await page.run(async () => {
@@ -664,6 +672,45 @@ test('Back on Android closes one thing at a time and leaves calls alone', option
   }), [['1111', '0111', '0011', '0001', '0000'], true, true]);
 });
 
+test('each contact has one line that opens a profile page to rename, remove or close', options, async () => {
+  const open = await browser.person();
+  const friend = await openTab(await browser.person());
+  const setup = await openTab(open);
+  await setup.save(friend.code);
+  await setup.close();
+  const page = await open(base, { viewport: { width: 375, height: 812 }, init: () => localStorage.setItem('chatlingua.savedChat', '1') });
+  await until(() => page.run(() => !!document.querySelector('.contact-line')), 'the contact');
+  const shown = () => page.run(() => {
+    const lines = [...document.querySelectorAll('.contact-line')];
+    return [lines.map(line => line.querySelector('.contact-name').textContent), document.querySelector('#contact-profile').open];
+  });
+  assert.deepEqual(await shown(), [['Friend'], false]);
+  assert.ok(await page.run(() => document.querySelector('#contacts').getBoundingClientRect().bottom
+    <= document.querySelector('.layout').getBoundingClientRect().top), 'contacts are above the room');
+
+  await page.run(() => document.querySelector('.contact-line').click());
+  assert.deepEqual(await page.run(() => [...document.querySelectorAll('#profile-name, #profile-code, .profile-actions button')].map(node => node.textContent)),
+    ['Friend', 'Call', 'Message', friend.code]);
+  await page.run(() => {
+    document.querySelector('#profile-label').value = 'A much longer name than fits on one line of a small phone';
+    document.querySelector('#profile-rename').requestSubmit();
+  });
+  await until(() => page.run(() => document.querySelector('#profile-status').textContent === 'Contact saved.'), 'the new name');
+  assert.equal(await page.run(() => document.querySelector('#profile-name').textContent), 'A much longer name than fits on one line of a small phone');
+  assert.ok(await page.run(() => document.querySelector('.contact-line').offsetHeight <= 66 && document.documentElement.scrollWidth <= 375), 'a long name stays on one line');
+
+  // Closing puts the focus back on the line.
+  await page.run(() => document.querySelector('#profile-close').click());
+  assert.deepEqual(await page.run(() => [document.querySelector('#contact-profile').open, document.activeElement.className]), [false, 'contact-line']);
+
+  await page.run(() => {
+    window.confirm = () => true;
+    document.querySelector('.contact-line').click();
+    document.querySelector('#profile-remove').click();
+  });
+  await until(async () => JSON.stringify(await shown()) === '[[],false]', 'the contact to go');
+});
+
 test('unsent conversation draft persists across tab reload and clears after send', options, async () => {
   const openAna = await browser.person();
   const ben = await openTab(await browser.person());
@@ -679,6 +726,7 @@ test('unsent conversation draft persists across tab reload and clears after send
   await setup.close();
 
   const openConversation = page => until(() => page.run(() => {
+    document.querySelector('.contact-line')?.click();
     const button = document.querySelector('.conversation-open');
     button?.click();
     return !!button;
@@ -761,6 +809,7 @@ test('Android single-translator cache switches source languages without breaking
   } });
 
   await until(() => ben.run(() => {
+    document.querySelector('.contact-line')?.click();
     const button = document.querySelector('.conversation-open');
     button?.click();
     return !!button;

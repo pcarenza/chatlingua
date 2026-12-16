@@ -87,9 +87,16 @@ Each stage can be tested alone. Chat was behind a hidden setting until stage 5. 
 | 3. Conversation screen | `conversations.js`, Message button, unread counts, ticks, translation, four languages | Two browser profiles can chat with one of them offline | 1–2 sessions |
 | 4. Safe storage and notifications | Native SQLite, Back button, 30-day history, ringing over the WebSocket, push changes, Android 0.1.7 and 0.1.9. See the stage 4 plan | No message is lost when the app is swiped away, a closed phone is notified, and tapping opens the right chat | 3–4 sessions |
 | 5. Real use | Two-phone test, fixes, turn it on | A few days of use with no lost or repeated messages | 1 session |
-| 6. Rich chat (asked for by Peter, 2026-12-13; not planned in detail) | Saved chat works like the in-call chat: stickers, and sound and video that play inside the conversation; then voice messages recorded in the chat (6.4, asked for by Peter, 2026-12-14) | To be agreed | To be estimated |
+| 6. Rich chat (asked for by Peter, 2026-12-13; not planned in detail) | Saved chat works like the in-call chat: stickers, and sound and video that play inside the conversation; then voice messages recorded in the chat (6.4, asked for by Peter, 2026-12-14). Later, not yet: photos and GIFs (Peter, 2026-12-14; start only when he asks) | To be agreed | To be estimated |
 
 Afterwards, calls with a saved contact can use the same conversation, so call chat is kept too.
+
+### Later list (asked for by Peter, 2026-12-14; nothing designed, start each only when he asks)
+- Photos and GIFs in saved chat.
+- Profile pictures.
+- Contacts list further up the main page and more prominent.
+- One line per contact on the main page; tapping the line opens that contact's profile page.
+- People can choose their own contact code. Peter's decision: the chosen code is a second name that points to the real 12-character code, which stays as it is and keeps working. Still to settle when it is built: which characters and length are allowed, first come first served, and whether a chosen code can be changed or freed again.
 
 To decide before stage 6: in a call, files go straight from one device to the other, because both are there. In saved chat the other person may be offline, so encrypted files have to wait on a server. That needs file storage, a size limit and a time limit that stay within the free plan.
 

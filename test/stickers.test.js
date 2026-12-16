@@ -482,6 +482,7 @@ async function screens({ viewport } = {}) {
     }, name, bytes?.toString('base64'), size, type),
     count: (page, selector) => page.run(selector => document.querySelectorAll(selector).length, selector),
     start: page => until(() => page.run(() => {
+      document.querySelector('.contact-line')?.click();
       const button = document.querySelector('.conversation-open');
       button?.click();
       return !!button;

@@ -285,6 +285,8 @@ function showIncoming() {
   incomingCall = !call && !ui.start.disabled ? contactState?.incoming[0] : undefined;
   clearTimeout(ringTimer);
   if (incomingCall) {
+    // Accept and Decline are on the page behind it.
+    closeProfile();
     // Look again when it stops ringing. The time left is only right if this device's clock is.
     const left = incomingCall.expires - Date.now();
     ringTimer = setTimeout(refreshContacts, left > 0 && left <= 45_000 ? left + 500 : 20_000);
@@ -437,6 +439,7 @@ const conversations = createConversations({
     scheduleContacts();
   },
   onCalls: callsChanged,
+  onUnread: () => showUnreadContacts(),
   async clearNotification(code) {
     if (android) return android.clearMessages?.(code);
     if (!pushSupported) return;
@@ -451,6 +454,92 @@ globalThis.chatlinguaOpenChat = code => {
   if (/^[a-f0-9]{12}$/.test(code)) conversations?.open(code);
 };
 
+const initialOf = label => ([...label.trim()][0] ?? '?').toLocaleUpperCase(interfaceLocale);
+
+function showUnreadContacts() {
+  for (const line of get('contact-list').querySelectorAll('.contact-line')) {
+    const name = line.querySelector('.contact-name').textContent;
+    const count = conversations?.unread(line.dataset.code) ?? 0;
+    const badge = line.querySelector('.badge');
+    badge.hidden = !count;
+    badge.textContent = count || '';
+    line.setAttribute('aria-label', count ? t('{name}, {count} unread', { name, count }) : name);
+  }
+}
+
+// ---- A contact's profile page ----
+const profilePage = get('contact-profile');
+let profileContact;
+function openProfile(code) {
+  profileContact = contactState?.contacts.find(contact => contact.code === code);
+  if (!profileContact || call) return;
+  get('profile-status').textContent = '';
+  get('profile-label').value = profileContact.label;
+  get('profile-actions').querySelector('.conversation-open')?.remove();
+  const message = conversations?.contactButton(profileContact);
+  if (message) get('profile-actions').append(message);
+  updateProfile();
+  profilePage.showModal();
+  get('profile-name').focus();
+}
+function closeProfile() {
+  if (!profilePage.open) return;
+  const { code } = profileContact;
+  profileContact = undefined;
+  profilePage.close();
+  get('contact-list').querySelector(`[data-code="${code}"]`)?.focus();
+}
+// Shows the newest list in the open profile. A name that is being typed stays.
+function updateProfile() {
+  if (!profileContact) return;
+  const latest = contactState.contacts.find(contact => contact.code === profileContact.code);
+  if (!latest) return closeProfile();
+  const input = get('profile-label');
+  if (input.value === profileContact.label) input.value = latest.label;
+  profileContact = latest;
+  const { label, code, added } = latest;
+  get('profile-initial').textContent = initialOf(label);
+  get('profile-name').textContent = label;
+  get('profile-code').textContent = code;
+  get('profile-added').textContent = added
+    ? t('Added {date}', { date: new Date(added).toLocaleDateString(interfaceLocale, { dateStyle: 'medium' }) }) : '';
+  get('profile-call').disabled = Boolean(call) || ui.start.disabled;
+  get('profile-call').setAttribute('aria-label', t('Call {name}', { name: label }));
+  get('profile-remove').setAttribute('aria-label', t('Remove {name}', { name: label }));
+}
+get('profile-close').addEventListener('click', closeProfile);
+// Escape, and Back on Android.
+profilePage.addEventListener('cancel', event => {
+  event.preventDefault();
+  closeProfile();
+});
+get('profile-call').addEventListener('click', () => start({ contact: profileContact }));
+get('profile-rename').addEventListener('submit', async event => {
+  event.preventDefault();
+  const { code } = profileContact;
+  const label = get('profile-label').value.trim();
+  if (!label) return;
+  let result;
+  try {
+    await contactsRequest('/save', { code, label });
+    await refreshContacts();
+    result = t('Contact saved.');
+  } catch (error) { result = error.message; }
+  if (profileContact?.code === code) get('profile-status').textContent = result;
+});
+get('profile-remove').addEventListener('click', async () => {
+  const { code, label } = profileContact;
+  if (!window.confirm(t('Remove {name}?', { name: label }))) return;
+  try {
+    await contactsRequest('/remove', { code });
+    if (profileContact?.code === code) closeProfile();
+    await refreshContacts();
+    contactStatus(t('Contact removed.'));
+  } catch (error) {
+    if (profileContact?.code === code) get('profile-status').textContent = error.message;
+  }
+});
+
 function renderContacts(state) {
   const list = get('contact-list');
   const unchanged = contactState && JSON.stringify(contactState.contacts) === JSON.stringify(state.contacts);
@@ -460,49 +549,36 @@ function renderContacts(state) {
   get('contact-details').hidden = false;
   get('my-code').value = state.code;
   if (!unchanged) {
-    list.replaceChildren();
-    for (const contact of state.contacts) {
+    // A rebuilt list must not take the focus away from someone using the keyboard.
+    const focused = list.contains(document.activeElement) && document.activeElement.dataset.code;
+    list.replaceChildren(...state.contacts.map(contact => {
       const item = document.createElement('li');
+      const line = document.createElement('button');
+      line.type = 'button';
+      line.className = 'contact-line';
+      line.dataset.code = contact.code;
+      const initial = document.createElement('span');
+      initial.className = 'contact-initial';
+      initial.setAttribute('aria-hidden', 'true');
+      initial.textContent = initialOf(contact.label);
       const name = document.createElement('span');
+      name.className = 'contact-name';
+      name.dir = 'auto';
       name.textContent = contact.label;
-      if (contact.added) {
-        const added = document.createElement('small');
-        added.className = 'contact-added';
-        added.textContent = t('Added {date}', { date: new Date(contact.added).toLocaleDateString(interfaceLocale, { dateStyle: 'medium' }) });
-        name.append(added);
-      }
-      const dial = document.createElement('button');
-      dial.textContent = t('Call');
-      dial.setAttribute('aria-label', t('Call {name}', { name: contact.label }));
-      dial.addEventListener('click', () => start({ contact }));
-      const remove = document.createElement('button');
-      remove.textContent = t('Remove');
-      remove.setAttribute('aria-label', t('Remove {name}', { name: contact.label }));
-      remove.addEventListener('click', async () => {
-        if (!window.confirm(t('Remove {name}?', { name: contact.label }))) return;
-        try {
-          await contactsRequest('/remove', { code: contact.code });
-          await refreshContacts();
-          contactStatus(t('Contact removed.'));
-        } catch (error) {
-          contactStatus(error.message);
-        }
-      });
-      const rename = document.createElement('button');
-      rename.textContent = t('Rename');
-      rename.setAttribute('aria-label', t('Rename {name}', { name: contact.label }));
-      rename.addEventListener('click', () => {
-        get('contact-name').value = contact.label;
-        get('contact-code').value = contact.code;
-        get('contact-name').focus();
-      });
-      item.append(name, dial, rename, remove);
-      const message = conversations?.contactButton(contact);
-      if (message) item.append(message);
-      list.append(item);
-    }
+      const unread = document.createElement('span');
+      unread.className = 'badge';
+      unread.setAttribute('aria-hidden', 'true');
+      line.append(initial, name, unread);
+      line.addEventListener('click', () => openProfile(contact.code));
+      item.append(line);
+      return item;
+    }));
+    if (focused) list.querySelector(`[data-code="${focused}"]`)?.focus();
+    // Someone without contacts needs the form first.
+    if (!state.contacts.length) get('contact-add').open = true;
   }
-  for (const dial of list.querySelectorAll('button:first-of-type')) dial.disabled = Boolean(call) || ui.start.disabled;
+  showUnreadContacts();
+  updateProfile();
   showIncoming();
   updateNotificationButton();
   syncPush();
@@ -2104,6 +2180,7 @@ function leave(message, state = 'idle') {
 async function start({ contact, incoming } = {}) {
   if (call || ui.start.disabled) return;
   conversations?.close();
+  closeProfile();
   ui.start.disabled = true;
   get('interface-language').disabled = true;
   if (contactState) renderContacts(contactState);

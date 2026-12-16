@@ -21,7 +21,7 @@ const onlineSetting = 'chatlingua.savedChatOnlineTranslation';
 const mediaMaxBytes = 10_000_000;
 
 export function createConversations({ t, interfaceLocale, sourceLocale, targetLocale, showOriginal, canCall, callContact,
-  openSettings = () => {}, onConnection = () => {}, onCalls = () => {}, clearNotification = () => {} }) {
+  openSettings = () => {}, onConnection = () => {}, onCalls = () => {}, onUnread = () => {}, clearNotification = () => {} }) {
   try {
     // On unless it was turned off by tapping the logo seven times.
     if (localStorage.getItem('chatlingua.savedChat') === '0') return;
@@ -190,6 +190,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     if (version !== unreadVersion) return;
     counts = latest;
     for (const [code, node] of buttons) labelButton(node, contacts.get(code));
+    onUnread();
   }
   const incoming = document.getElementById('incoming-call');
   const anchor = document.createComment('incoming-call');
@@ -923,6 +924,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
 
   return {
     close,
+    unread: code => counts[code] ?? 0,
     // Opens the chat with this contact, for example from a notification.
     open(code) {
       wanted = code;

@@ -48,6 +48,28 @@
       <button id="app-update-get" type="button">Download</button>
       <button id="app-update-later" type="button">Later</button>
     </section>
+    <section id="contacts" class="contacts" aria-labelledby="contacts-title" hidden>
+      <h2 id="contacts-title">Contacts</h2>
+      <button id="setup-contacts" type="button">Get my contact code</button>
+      <div id="contact-details" hidden>
+        <ul id="contact-list" aria-label="Saved contacts"></ul>
+        <details id="contact-add">
+          <summary>Add contact or share code</summary>
+          <label for="my-code">Your contact code</label>
+          <div class="contact-fields">
+            <input id="my-code" name="my-contact-code" translate="no" readonly autocomplete="off" spellcheck="false">
+            <button id="copy-code" type="button">Copy</button>
+          </div>
+          <form id="contact-form">
+            <label>Contact name <input id="contact-name" name="contact-name" autocomplete="off" maxlength="60" required></label>
+            <label>Contact code <input id="contact-code" name="contact-code" translate="no" autocomplete="off" maxlength="12" minlength="12" autocapitalize="off" spellcheck="false" required></label>
+            <button type="submit">Save contact</button>
+          </form>
+        </details>
+      </div>
+      <button id="enable-notifications" type="button" hidden>Enable notifications</button>
+      <p id="contact-status" role="status"></p>
+    </section>
     <div class="layout">
       <section class="call" aria-label="Video call">
         <div class="stage">
@@ -134,25 +156,6 @@
       <div id="settings-backdrop" class="settings-backdrop" hidden></div>
       <aside id="sidebar" class="sidebar" aria-label="Caption settings and history">
         <button id="settings-close" class="close" type="button" aria-label="Close settings">×</button>
-        <section id="contacts" class="contacts" aria-labelledby="contacts-title" hidden>
-          <h2 id="contacts-title">Contacts</h2>
-          <button id="setup-contacts" type="button">Get my contact code</button>
-          <div id="contact-details" hidden>
-            <label for="my-code">Your contact code</label>
-            <div class="contact-fields">
-              <input id="my-code" name="my-contact-code" translate="no" readonly autocomplete="off" spellcheck="false">
-              <button id="copy-code" type="button">Copy</button>
-            </div>
-            <form id="contact-form">
-              <label>Contact name <input id="contact-name" name="contact-name" autocomplete="off" maxlength="60" required></label>
-              <label>Contact code <input id="contact-code" name="contact-code" translate="no" autocomplete="off" maxlength="12" minlength="12" autocapitalize="off" spellcheck="false" required></label>
-              <button type="submit">Save contact</button>
-            </form>
-            <ul id="contact-list" aria-label="Saved contacts"></ul>
-          </div>
-          <button id="enable-notifications" type="button" hidden>Enable notifications</button>
-          <p id="contact-status" role="status"></p>
-        </section>
         <section class="settings">
           <h2>Caption languages</h2>
           <label>I speak <select id="spoken"></select></label>
@@ -202,5 +205,19 @@
     </div>
     <p class="footnote">For translated captions, use desktop Chrome or the ChatLingua Android app. Both speakers need to turn on captions.</p>
   </main>
+  <dialog id="contact-profile" class="contact-profile" aria-labelledby="profile-name">
+    <button id="profile-close" class="close" type="button" aria-label="Close">×</button>
+    <span id="profile-initial" class="contact-initial" aria-hidden="true" translate="no"></span>
+    <h2 id="profile-name" tabindex="-1" translate="no" dir="auto"></h2>
+    <p id="profile-added"></p>
+    <div id="profile-actions" class="profile-actions"><button id="profile-call" type="button">Call</button></div>
+    <form id="profile-rename">
+      <label for="profile-label">Contact name</label>
+      <div class="contact-fields"><input id="profile-label" name="profile-label" autocomplete="off" maxlength="60" required><button type="submit">Rename</button></div>
+    </form>
+    <p class="profile-code"><span>Contact code</span> <code id="profile-code" translate="no"></code></p>
+    <p id="profile-status" role="status"></p>
+    <button id="profile-remove" type="button">Remove</button>
+  </dialog>
 </body>
 </html>

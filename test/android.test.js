@@ -216,6 +216,7 @@ async function chatWithFriend() {
     await page.call('Page.reload');
     await sleep(1000);
     await until(() => page.run(() => {
+      document.querySelector('.contact-line')?.click();
       document.querySelector('.conversation-open')?.click();
       return !!document.querySelector('.conversation textarea')?.offsetParent;
     }), 'the conversation');
