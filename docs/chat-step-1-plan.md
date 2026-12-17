@@ -93,7 +93,7 @@ Afterwards, calls with a saved contact can use the same conversation, so call ch
 
 ### Later list (asked for by Peter, 2026-12-14; nothing designed, start each only when he asks)
 - Photos and GIFs in saved chat.
-- Profile pictures.
+- Done 2026-12-17: profile pictures. Each person chooses their own; only contacts who have added each other see it. Stored on the server unencrypted, like contact names.
 - Done 2026-12-16: contacts list further up the main page and more prominent.
 - Done 2026-12-16: one line per contact on the main page; tapping the line opens that contact's profile page.
 - People can choose their own contact code. Peter's decision: the chosen code is a second name that points to the real 12-character code, which stays as it is and keeps working. Still to settle when it is built: which characters and length are allowed, first come first served, and whether a chosen code can be changed or freed again.

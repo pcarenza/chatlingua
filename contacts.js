@@ -11,6 +11,7 @@ const codePattern = /^[a-f0-9]{12}$/;
 const ringLifetime = 45_000;
 // The longest Firebase allows.
 const messageLifetime = 28 * 86_400;
+const pictureLimits = { bytes: 100_000, total: 5000 };
 const maxSubscriptions = 5;
 const maxFcmTokens = 5;
 const fcmTokenPattern = /^[A-Za-z0-9_:-]{100,300}$/;
@@ -40,6 +41,8 @@ export class ContactService {
     if (!sql.exec('PRAGMA table_info(contacts)').toArray().some(column => column.name === 'languages')) {
       sql.exec('ALTER TABLE contacts ADD COLUMN languages TEXT');
     }
+    // Each person's own profile picture. Like names, pictures are not encrypted for the server.
+    sql.exec('CREATE TABLE IF NOT EXISTS pictures (owner TEXT PRIMARY KEY, version TEXT NOT NULL, data BLOB NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS rings (room TEXT PRIMARY KEY, caller TEXT NOT NULL, recipient TEXT NOT NULL, expires INTEGER NOT NULL, declined INTEGER NOT NULL DEFAULT 0)');
     sql.exec('CREATE INDEX IF NOT EXISTS rings_recipient ON rings(recipient, expires)');
     sql.exec('CREATE INDEX IF NOT EXISTS rings_expires ON rings(expires)');
@@ -123,6 +126,34 @@ export class ContactService {
     return response;
   }
 
+  // PUT saves your picture (JPEG), DELETE removes it, and GET /picture/<code>/<version> reads yours or that of someone who
+  // has you as a contact too. The version changes with the picture, so a copy can be kept for good.
+  async picture(request, owner, path) {
+    if (path === '/picture' && request.method === 'DELETE') {
+      this.sql.exec('DELETE FROM pictures WHERE owner = ?', owner);
+      return json({});
+    }
+    if (path === '/picture' && request.method === 'PUT') {
+      if (!(Number(request.headers.get('Content-Length')) <= pictureLimits.bytes)) return error('Picture could not be saved.', 413);
+      const data = new Uint8Array(await request.arrayBuffer());
+      if (data.length > pictureLimits.bytes) return error('Picture could not be saved.', 413);
+      if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) return error('Picture could not be saved.', 400);
+      if (!this.first('SELECT 1 FROM pictures WHERE owner = ?', owner) &&
+          this.first('SELECT count(*) AS total FROM pictures').total >= pictureLimits.total) return error('Picture could not be saved.', 503);
+      const version = randomHex(8);
+      this.sql.exec('INSERT OR REPLACE INTO pictures (owner, version, data) VALUES (?, ?, ?)', owner, version, data);
+      return json({ picture: version });
+    }
+    const [, code, version] = request.method === 'GET' && /^\/picture\/([a-f0-9]{12})\/([a-f0-9]{16})$/.exec(path) || [];
+    const allowed = code && (code === owner || (this.first('SELECT 1 FROM contacts WHERE owner = ? AND code = ?', owner, code) &&
+      this.first('SELECT 1 FROM contacts WHERE owner = ? AND code = ?', code, owner)));
+    const row = allowed && this.first('SELECT data FROM pictures WHERE owner = ? AND version = ?', code, version);
+    if (!row) return error('Picture not found.', 404);
+    return new Response(row.data, { headers: {
+      'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff',
+    } });
+  }
+
   async handle(request, profile) {
     const url = new URL(request.url);
     const path = url.pathname.slice('/api/contacts'.length);
@@ -137,15 +168,23 @@ export class ContactService {
     if (!profile) return error('Set up your contact code first.', 401);
     const owner = profile.code;
     const now = Date.now();
+    if (path === '/picture' || path.startsWith('/picture/')) return this.picture(request, owner, path);
     if (path === '' && request.method === 'GET') {
-      const contacts = this.sql.exec('SELECT code, label, added, languages FROM contacts WHERE owner = ? ORDER BY label COLLATE NOCASE', owner).toArray()
+      // A contact's picture only shows once they have added you too.
+      const contacts = this.sql.exec(`
+        SELECT mine.code, mine.label, mine.added, mine.languages, pictures.version AS picture FROM contacts AS mine
+        LEFT JOIN contacts AS theirs ON theirs.owner = mine.code AND theirs.code = mine.owner
+        LEFT JOIN pictures ON pictures.owner = theirs.owner
+        WHERE mine.owner = ? ORDER BY mine.label COLLATE NOCASE
+      `, owner).toArray()
         .map(({ languages, ...contact }) => ({ ...contact, languages: languages ? JSON.parse(languages) : null }));
       const incoming = this.sql.exec(`
         SELECT rings.room, rings.expires, rings.caller AS code, COALESCE(contacts.label, rings.caller) AS label
         FROM rings LEFT JOIN contacts ON contacts.owner = ? AND contacts.code = rings.caller
         WHERE rings.recipient = ? AND rings.expires > ? AND rings.declined = 0 ORDER BY rings.expires
       `, owner, owner, now).toArray();
-      return json({ code: owner, contacts, incoming: incoming.filter(ring => {
+      const picture = this.first('SELECT version FROM pictures WHERE owner = ?', owner)?.version ?? null;
+      return json({ code: owner, picture, contacts, incoming: incoming.filter(ring => {
         const room = this.rooms.read(ring.room);
         return room && room.expires > now && !JSON.parse(room.state).guest;
       }) });

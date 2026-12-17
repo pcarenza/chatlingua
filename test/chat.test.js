@@ -699,7 +699,7 @@ test('each contact has one line that opens a profile page to rename, remove or c
   }), [['conversation', 'Friend'], [], [['Message Friend', false, true], ['Call Friend', false, true]]]);
 
   await page.run(() => document.querySelector('.contact-line').click());
-  assert.deepEqual(await page.run(() => [...document.querySelectorAll('#profile-name, #profile-code, .profile-actions button')].map(node => node.textContent)),
+  assert.deepEqual(await page.run(() => [...document.querySelectorAll('#profile-name, #profile-code, #profile-actions button')].map(node => node.textContent)),
     ['Friend', 'Call', 'Message', friend.code]);
   await page.run(() => {
     document.querySelector('#profile-label').value = 'A much longer name than fits on one line of a small phone';
@@ -719,6 +719,77 @@ test('each contact has one line that opens a profile page to rename, remove or c
     document.querySelector('#profile-remove').click();
   });
   await until(async () => JSON.stringify(await shown()) === '[[],false]', 'the contact to go');
+});
+
+test('a chosen photo becomes a small square picture that a contact sees', options, async () => {
+  const openAna = await browser.person();
+  const openBen = await browser.person();
+  const ana = await openTab(openAna);
+  const ben = await openTab(openBen);
+  await ana.save(ben.code);
+  await ben.save(ana.code);
+  await ana.close();
+  await ben.close();
+  const page = await openAna(base, { viewport: { width: 375, height: 812 } });
+  await until(() => page.run(() => !document.querySelector('#my-picture-open').hidden), 'the picture button');
+  const choose = kind => page.run(async kind => {
+    if (!document.querySelector('#my-picture').open) document.querySelector('#my-picture-open').click();
+    const canvas = document.createElement('canvas');
+    canvas.width = 900;
+    canvas.height = 600;
+    const context = canvas.getContext('2d');
+    context.fillStyle = 'red';
+    context.fillRect(0, 0, 900, 600);
+    context.fillStyle = 'blue';
+    context.fillRect(150, 0, 600, 600);
+    const blob = kind === 'photo' ? await new Promise(resolve => canvas.toBlob(resolve, 'image/png')) : new Blob(['not a photo']);
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], 'photo.png', { type: 'image/png' }));
+    const input = document.querySelector('#my-picture-file');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }, kind);
+  const said = text => until(() => page.run(text => document.querySelector('#my-picture-status').textContent === text, text), text);
+  await choose('other');
+  await said('This photo can’t be opened. Choose another one.');
+  await choose('photo');
+  await said('Picture saved.');
+
+  // The red sides are cut off.
+  const look = (page, selector) => until(() => page.run(selector => {
+    const image = document.querySelector(selector + ' img');
+    if (!image?.complete || !image.naturalWidth) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const [red, , blue] = context.getImageData(4, 160, 1, 1).data;
+    return [canvas.width, canvas.height, red < 40 && blue > 200];
+  }, selector), selector);
+  assert.deepEqual(await look(page, '#my-picture-large'), [320, 320, true]);
+  assert.deepEqual(await look(page, '#my-picture-small'), [320, 320, true]);
+
+  const other = await openBen(base, { viewport: { width: 375, height: 812 } });
+  assert.deepEqual(await look(other, '.contact-line'), [320, 320, true]);
+  await other.run(() => document.querySelector('.contact-line').click());
+  assert.deepEqual(await look(other, '#profile-initial'), [320, 320, true]);
+
+  assert.deepEqual(await page.run(() => {
+    // A file chooser that was closed leaves the page open; Back closes it.
+    document.querySelector('#my-picture-file').dispatchEvent(new Event('cancel', { bubbles: true }));
+    const open = document.querySelector('#my-picture').open;
+    return [open, androidBack(), document.querySelector('#my-picture').open];
+  }), [true, true, false]);
+  await page.run(() => {
+    window.confirm = () => true;
+    document.querySelector('#my-picture-open').click();
+    document.querySelector('#my-picture-remove').click();
+  });
+  await said('Picture removed.');
+  assert.deepEqual(await page.run(() => [document.querySelector('#my-picture img'), document.querySelector('#my-picture-remove').checkVisibility()]), [null, false]);
+  await other.run(() => document.dispatchEvent(new Event('visibilitychange')));
+  await until(() => other.run(() => !document.querySelector('.contact-line img, #profile-initial img')), 'the picture to go', 300);
 });
 
 test('unsent conversation draft persists across tab reload and clears after send', options, async () => {

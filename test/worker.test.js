@@ -124,3 +124,32 @@ test('delivers offline and live, and carries on after the server sleeps', option
   anaLink.socket.close();
   await Promise.all([replacement.closed, anaLink.closed]);
 });
+
+test('shows a profile picture only to people who have added each other', options, async () => {
+  const [ana, ben, eve] = [await person(), await person(), await person()];
+  const picture = (who, method, body, path = '') => fetch(base + '/api/contacts/picture' + path, { method, headers: { Cookie: who.cookie }, body });
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(500)]);
+  const seen = async who => (await api('', undefined, who.cookie)).data.contacts.find(({ code }) => code === ana.code).picture;
+
+  assert.equal((await picture(ana, 'PUT', Buffer.from('<svg onload=alert(1)>'))).status, 400);
+  assert.equal((await picture(ana, 'PUT', Buffer.concat([jpeg, Buffer.alloc(100_000)]))).status, 413);
+  assert.equal((await picture({ cookie: '' }, 'PUT', jpeg)).status, 401);
+  const { picture: version } = await (await picture(ana, 'PUT', jpeg)).json();
+  assert.equal((await api('', undefined, ana.cookie)).data.picture, version);
+  const path = '/' + ana.code + '/' + version;
+
+  // Knowing the code and adding it is not enough.
+  for (const who of [ben, eve]) await api('/save', { code: ana.code, label: 'Ana' }, who.cookie);
+  await api('/save', { code: ben.code, label: 'Ben' }, ana.cookie);
+  assert.deepEqual([await seen(ben), await seen(eve)], [version, null]);
+  assert.equal((await picture(eve, 'GET', undefined, path)).status, 404);
+  const response = await picture(ben, 'GET', undefined, path);
+  assert.deepEqual([response.status, response.headers.get('Content-Type')], [200, 'image/jpeg']);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), jpeg);
+
+  const { picture: next } = await (await picture(ana, 'PUT', jpeg)).json();
+  assert.notEqual(next, version);
+  assert.equal((await picture(ben, 'GET', undefined, path)).status, 404);
+  assert.equal((await picture(ana, 'DELETE')).status, 200);
+  assert.equal(await seen(ben), null);
+});

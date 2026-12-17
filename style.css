@@ -507,7 +507,10 @@ body.in-call .app-update { display: none; }
 
 /* Contacts: one line each near the top of the main page, opening a profile page */
 .contacts { margin-bottom: 1.4rem; padding: 1.15rem; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); }
-.contacts h2 { margin-bottom: .6rem; font-size: 1.4rem; letter-spacing: -.02em; }
+.contacts-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .6rem; }
+#my-picture-open { display: flex; align-items: center; gap: .6rem; min-height: 48px; padding: 0 0 0 .5rem; border: 0; border-radius: 24px; background: none; color: var(--accent); font-size: var(--text-small); }
+#my-picture-open[hidden] { display: none; }
+.contacts h2 { margin: 0; font-size: 1.4rem; letter-spacing: -.02em; }
 #contact-list { list-style: none; margin: 0; padding: 0; }
 #contact-list li { display: flex; align-items: center; gap: .5rem; }
 #contact-list li + li { border-top: 1px solid var(--line); }
@@ -515,7 +518,9 @@ body.in-call .app-update { display: none; }
 .contact-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contact-shortcut { position: relative; display: grid; place-items: center; flex: none; width: 48px; height: 48px; padding: 0; border-radius: 50%; color: var(--accent); }
 .contact-shortcut .badge { top: -4px; right: -4px; }
-.contact-initial { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: #373c66; color: var(--accent); font-weight: 700; }
+.contact-initial { position: relative; overflow: hidden; display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: #373c66; color: var(--accent); font-weight: 700; }
+.contact-initial svg { width: 55%; height: 55%; }
+.contact-initial img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 #contact-add summary { display: flex; align-items: center; min-height: 44px; padding-inline: .5rem; color: var(--accent); font-weight: 600; cursor: pointer; padding-block: .35rem; }
 #contact-add summary::before { content: "+"; width: 44px; margin-inline-end: .85rem; text-align: center; font-size: 1.4rem; }
 #contact-add[open] summary::before { content: "−"; }
@@ -529,6 +534,8 @@ body.in-call .app-update { display: none; }
 .contact-profile > .contact-initial { align-self: center; width: 96px; height: 96px; font-size: 2.6rem; }
 .contact-profile h2 { text-align: center; overflow-wrap: anywhere; outline: none; }
 #profile-added { margin-top: -.75rem; text-align: center; font-size: var(--text-small); }
+#my-picture > p { text-align: center; }
+#my-picture button[hidden], #my-picture-status:empty { display: none; }
 #profile-added:empty, #profile-status:empty { display: none; }
 .profile-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .6rem; }
 #profile-call { font-weight: 600; background: var(--accent); border-color: transparent; color: var(--ink); }

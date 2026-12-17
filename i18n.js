@@ -235,6 +235,17 @@ Remove|Eliminar|Supprimer|Remover
 Remove {name}|Eliminar a {name}|Supprimer {name}|Remover {name}
 Rename|Cambiar nombre|Renommer|Renomear
 Rename {name}|Cambiar el nombre de {name}|Renommer {name}|Renomear {name}
+Saving…|Guardando…|Enregistrement…|Salvando…
+Your picture|Tu foto|Votre photo|Sua foto
+Your contacts see it once you have added each other.|Tus contactos la ven cuando ambos se han añadido.|Vos contacts la voient une fois que vous vous êtes ajoutés mutuellement.|Seus contatos a veem quando vocês dois se adicionam.
+Choose a photo|Elegir una foto|Choisir une photo|Escolher uma foto
+Remove picture|Quitar la foto|Retirer la photo|Remover a foto
+Remove your picture?|¿Quitar tu foto?|Retirer votre photo ?|Remover sua foto?
+Picture saved.|Foto guardada.|Photo enregistrée.|Foto salva.
+Picture removed.|Foto quitada.|Photo retirée.|Foto removida.
+Picture could not be saved.|No se pudo guardar la foto.|Impossible d’enregistrer la photo.|Não foi possível salvar a foto.
+This photo can’t be opened. Choose another one.|No se puede abrir esta foto. Elige otra.|Impossible d’ouvrir cette photo. Choisissez-en une autre.|Não é possível abrir esta foto. Escolha outra.
+Update the Android app to choose a photo.|Actualiza la app de Android para elegir una foto.|Mettez à jour l’application Android pour choisir une photo.|Atualize o app Android para escolher uma foto.
 Contact removed.|Contacto eliminado.|Contact supprimé.|Contato removido.
 Could not refresh contacts. Retrying when the app is open.|No se pudieron actualizar los contactos. Volveremos a intentarlo con la app abierta.|Impossible d’actualiser les contacts. Nouvel essai quand l’application sera ouverte.|Não foi possível atualizar os contatos. Vamos tentar novamente quando o app estiver aberto.
 Enable notifications|Activar notificaciones|Activer les notifications|Ativar notificações

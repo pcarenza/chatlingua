@@ -49,7 +49,10 @@
       <button id="app-update-later" type="button">Later</button>
     </section>
     <section id="contacts" class="contacts" aria-labelledby="contacts-title" hidden>
-      <h2 id="contacts-title">Contacts</h2>
+      <div class="contacts-heading">
+        <h2 id="contacts-title">Contacts</h2>
+        <button id="my-picture-open" type="button" hidden><span>Your picture</span><span id="my-picture-small" class="contact-initial" aria-hidden="true"></span></button>
+      </div>
       <button id="setup-contacts" type="button">Get my contact code</button>
       <div id="contact-details" hidden>
         <ul id="contact-list" aria-label="Saved contacts"></ul>
@@ -205,6 +208,18 @@
     </div>
     <p class="footnote">For translated captions, use desktop Chrome or the ChatLingua Android app. Both speakers need to turn on captions.</p>
   </main>
+  <dialog id="my-picture" class="contact-profile" aria-labelledby="my-picture-title">
+    <button id="my-picture-close" class="close" type="button" aria-label="Close">×</button>
+    <span id="my-picture-large" class="contact-initial" aria-hidden="true"></span>
+    <h2 id="my-picture-title" tabindex="-1">Your picture</h2>
+    <p>Your contacts see it once you have added each other.</p>
+    <div class="profile-actions">
+      <button id="my-picture-choose" type="button">Choose a photo</button>
+      <button id="my-picture-remove" type="button">Remove picture</button>
+    </div>
+    <input id="my-picture-file" type="file" accept="image/*" hidden>
+    <p id="my-picture-status" role="status"></p>
+  </dialog>
   <dialog id="contact-profile" class="contact-profile" aria-labelledby="profile-name">
     <button id="profile-close" class="close" type="button" aria-label="Close">×</button>
     <span id="profile-initial" class="contact-initial" aria-hidden="true" translate="no"></span>

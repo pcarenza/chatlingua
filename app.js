@@ -287,6 +287,7 @@ function showIncoming() {
   if (incomingCall) {
     // Accept and Decline are on the page behind it.
     closeProfile();
+    closeMyPicture();
     // Look again when it stops ringing. The time left is only right if this device's clock is.
     const left = incomingCall.expires - Date.now();
     ringTimer = setTimeout(refreshContacts, left > 0 && left <= 45_000 ? left + 500 : 20_000);
@@ -456,6 +457,23 @@ globalThis.chatlinguaOpenChat = code => {
 
 const initialOf = label => ([...label.trim()][0] ?? '?').toLocaleUpperCase(interfaceLocale);
 
+// Fills a round picture: the person's own picture, over what is shown without one.
+function showPicture(node, code, picture, fallback) {
+  const shown = JSON.stringify([code, picture, fallback]);
+  if (node.dataset.shown === shown) return;
+  node.dataset.shown = shown;
+  if (fallback.startsWith('<')) node.innerHTML = icon(fallback); else node.textContent = fallback;
+  if (!picture) return;
+  const image = new Image();
+  image.alt = '';
+  image.addEventListener('error', () => {
+    image.remove();
+    if (node.dataset.shown === shown) node.dataset.shown = '';
+  });
+  image.src = '/api/contacts/picture/' + code + '/' + picture;
+  node.append(image);
+}
+
 function showUnreadContacts() {
   for (const message of get('contact-list').querySelectorAll('.contact-message')) {
     const line = message.parentElement.querySelector('.contact-line');
@@ -499,7 +517,7 @@ function updateProfile() {
   if (input.value === profileContact.label) input.value = latest.label;
   profileContact = latest;
   const { label, code, added } = latest;
-  get('profile-initial').textContent = initialOf(label);
+  showPicture(get('profile-initial'), code, latest.picture, initialOf(label));
   get('profile-name').textContent = label;
   get('profile-code').textContent = code;
   get('profile-added').textContent = added
@@ -541,6 +559,91 @@ get('profile-remove').addEventListener('click', async () => {
   }
 });
 
+// ---- Your own picture ----
+const myPicture = get('my-picture');
+const pictureSize = 320;
+let savingPicture = false;
+function updateMyPicture() {
+  const { code, picture } = contactState;
+  for (const id of ['my-picture-small', 'my-picture-large']) {
+    showPicture(get(id), code, picture, '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>');
+  }
+  get('my-picture-open').hidden = false;
+  get('my-picture-choose').disabled = savingPicture;
+  get('my-picture-remove').disabled = savingPicture;
+  get('my-picture-remove').hidden = !picture;
+}
+function closeMyPicture() {
+  if (!myPicture.open) return;
+  myPicture.close();
+  get('my-picture-open').focus();
+}
+// The middle of the photo as a small square JPEG. Drawing it again also leaves out details such as where it was taken.
+async function squarePicture(file) {
+  const photo = await createImageBitmap(file);
+  const side = Math.min(photo.width, photo.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = pictureSize;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, pictureSize, pictureSize);
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(photo, (photo.width - side) / 2, (photo.height - side) / 2, side, side, 0, 0, pictureSize, pictureSize);
+  photo.close();
+  return new Promise((resolve, reject) => canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('No picture'))), 'image/jpeg', .85));
+}
+async function savePicture(file) {
+  if (savingPicture) return;
+  const say = message => { get('my-picture-status').textContent = t(message); };
+  savingPicture = true;
+  updateMyPicture();
+  say('Saving…');
+  try {
+    let body;
+    if (file) {
+      try { body = await squarePicture(file); } catch { return say('This photo can’t be opened. Choose another one.'); }
+    }
+    const response = await fetch('/api/contacts/picture', { method: file ? 'PUT' : 'DELETE', body });
+    if (!response.ok) throw new Error('Not saved');
+    // Shown now rather than with the next list, which may already be on its way with the old one.
+    contactState.picture = (await response.json()).picture ?? null;
+    say(file ? 'Picture saved.' : 'Picture removed.');
+  } catch {
+    say('Picture could not be saved.');
+  } finally {
+    savingPicture = false;
+    updateMyPicture();
+  }
+}
+get('my-picture-open').addEventListener('click', () => {
+  if (call) return;
+  get('my-picture-status').textContent = '';
+  myPicture.showModal();
+  get('my-picture-title').focus();
+});
+get('my-picture-close').addEventListener('click', closeMyPicture);
+myPicture.addEventListener('cancel', event => {
+  // Closing the file chooser without a photo sends a cancel event too.
+  if (event.target !== myPicture) return;
+  event.preventDefault();
+  closeMyPicture();
+});
+get('my-picture-choose').addEventListener('click', () => {
+  if (android && typeof android.canPickFiles !== 'function') {
+    get('my-picture-status').textContent = t('Update the Android app to choose a photo.');
+    return;
+  }
+  get('my-picture-file').click();
+});
+get('my-picture-file').addEventListener('change', event => {
+  const [file] = event.target.files;
+  event.target.value = '';
+  if (file) savePicture(file);
+});
+get('my-picture-remove').addEventListener('click', () => {
+  if (window.confirm(t('Remove your picture?'))) savePicture();
+});
+
 function renderContacts(state) {
   const list = get('contact-list');
   const unchanged = contactState && JSON.stringify(contactState.contacts) === JSON.stringify(state.contacts);
@@ -561,7 +664,7 @@ function renderContacts(state) {
       const initial = document.createElement('span');
       initial.className = 'contact-initial';
       initial.setAttribute('aria-hidden', 'true');
-      initial.textContent = initialOf(contact.label);
+      showPicture(initial, contact.code, contact.picture, initialOf(contact.label));
       const name = document.createElement('span');
       name.className = 'contact-name';
       name.dir = 'auto';
@@ -597,6 +700,7 @@ function renderContacts(state) {
   for (const dial of list.querySelectorAll('.contact-call')) dial.disabled = Boolean(call) || ui.start.disabled;
   showUnreadContacts();
   updateProfile();
+  updateMyPicture();
   showIncoming();
   updateNotificationButton();
   syncPush();
@@ -2199,6 +2303,7 @@ async function start({ contact, incoming } = {}) {
   if (call || ui.start.disabled) return;
   conversations?.close();
   closeProfile();
+  closeMyPicture();
   ui.start.disabled = true;
   get('interface-language').disabled = true;
   if (contactState) renderContacts(contactState);
