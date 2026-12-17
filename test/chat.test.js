@@ -792,6 +792,41 @@ test('a chosen photo becomes a small square picture that a contact sees', option
   await until(() => other.run(() => !document.querySelector('.contact-line img, #profile-initial img')), 'the picture to go', 300);
 });
 
+test('opening a shared contact link adds both people, even someone without a contact code', options, async () => {
+  const openAna = await browser.person();
+  const ana = await openAna(base, { viewport: { width: 375, height: 812 } });
+  await until(() => ana.run(() => !document.querySelector('#setup-contacts').hidden || !document.querySelector('#contact-details').hidden), 'the contacts');
+  await ana.run(() => document.querySelector('#setup-contacts').click());
+  await until(() => ana.run(() => !document.querySelector('#share-contact').closest('[hidden]')), 'the share button');
+  const link = await ana.run(async () => {
+    delete navigator.share;
+    let copied;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { copied = text; } } });
+    document.querySelector('#share-contact').click();
+    for (let i = 0; i < 50 && !copied; i++) await new Promise(resolve => setTimeout(resolve, 100));
+    return [copied, document.querySelector('#contact-status').textContent];
+  });
+  assert.match(link[0], /^http:\/\/localhost:8787\/#add=[a-f0-9]{12}\.[a-f0-9]{24}$/);
+  assert.equal(link[1], 'Link copied. Send it to the person you want to add.');
+
+  const ben = await (await browser.person())(link[0], { viewport: { width: 375, height: 812 } });
+  await until(() => ben.run(() => document.querySelector('#add-shared').open), 'the add page');
+  assert.equal(await ben.run(() => location.hash), '');
+  await ben.run(() => {
+    document.querySelector('#add-shared-name').value = 'Ana';
+    document.querySelector('#add-shared-mine').value = 'Ben';
+    document.querySelector('#add-shared-form').requestSubmit();
+  });
+  await until(() => ben.run(() => document.querySelector('#contact-status').textContent === 'Ana is now in your contacts, and you are in theirs.'), 'saved');
+  assert.deepEqual(await ben.run(() => [document.querySelector('#add-shared').open, [...document.querySelectorAll('.contact-name')].map(node => node.textContent)]), [false, ['Ana']]);
+  // Ana's open page hears about it without a reload.
+  await until(() => ana.run(() => [...document.querySelectorAll('.contact-name')].map(node => node.textContent).join() === 'Ben'), 'Ben on Ana’s list');
+
+  // The same link again opens the profile.
+  await ben.run(link => { location.hash = link.split('#')[1]; }, link[0]);
+  await until(() => ben.run(() => document.querySelector('#contact-profile').open && document.querySelector('#profile-name').textContent === 'Ana'), 'the profile');
+});
+
 test('unsent conversation draft persists across tab reload and clears after send', options, async () => {
   const openAna = await browser.person();
   const ben = await openTab(await browser.person());

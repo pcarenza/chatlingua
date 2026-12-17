@@ -236,6 +236,17 @@ Remove {name}|Eliminar a {name}|Supprimer {name}|Remover {name}
 Rename|Cambiar nombre|Renommer|Renomear
 Rename {name}|Cambiar el nombre de {name}|Renommer {name}|Renomear {name}
 Saving…|Guardando…|Enregistrement…|Salvando…
+Share my contact link|Compartir mi enlace de contacto|Partager mon lien de contact|Compartilhar meu link de contato
+Add me on ChatLingua:|Agrégame en ChatLingua:|Ajoute-moi sur ChatLingua :|Me adicione no ChatLingua:
+Link copied. Send it to the person you want to add.|Enlace copiado. Envíalo a la persona que quieres añadir.|Lien copié. Envoyez-le à la personne que vous voulez ajouter.|Link copiado. Envie para a pessoa que você quer adicionar.
+Add contact|Añadir contacto|Ajouter le contact|Adicionar contato
+Someone shared their ChatLingua contact with you. Once you add them, you can message and call each other.|Alguien compartió contigo su contacto de ChatLingua. Cuando lo añadas, podréis escribiros y llamaros.|Quelqu’un a partagé son contact ChatLingua avec vous. Une fois ajouté, vous pourrez vous écrire et vous appeler.|Alguém compartilhou o contato do ChatLingua com você. Depois de adicionar, vocês podem trocar mensagens e ligar um para o outro.
+Their name|Su nombre|Son nom|Nome da pessoa
+Your name, as they will see it|Tu nombre, tal como lo verá|Votre nom, tel qu’il le verra|Seu nome, como a pessoa verá
+{name} is now in your contacts, and you are in theirs.|{name} ya está en tus contactos y tú en los suyos.|{name} est maintenant dans vos contacts, et vous dans les siens.|{name} agora está nos seus contatos, e você nos dela.
+Contact saved. The link has expired, so ask {name} to add you too.|Contacto guardado. El enlace ha caducado, así que pide a {name} que te añada también.|Contact enregistré. Le lien a expiré : demandez à {name} de vous ajouter aussi.|Contato salvo. O link expirou, então peça para {name} adicionar você também.
+This is your own contact link.|Este es tu propio enlace de contacto.|C’est votre propre lien de contact.|Este é o seu próprio link de contato.
+Could not open the contact link. Try again.|No se pudo abrir el enlace de contacto. Inténtalo de nuevo.|Impossible d’ouvrir le lien de contact. Réessayez.|Não foi possível abrir o link de contato. Tente novamente.
 Your picture|Tu foto|Votre photo|Sua foto
 Your contacts see it once you have added each other.|Tus contactos la ven cuando ambos se han añadido.|Vos contacts la voient une fois que vous vous êtes ajoutés mutuellement.|Seus contatos a veem quando vocês dois se adicionam.
 Choose a photo|Elegir una foto|Choisir une photo|Escolher uma foto

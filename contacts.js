@@ -12,6 +12,9 @@ const ringLifetime = 45_000;
 // The longest Firebase allows.
 const messageLifetime = 28 * 86_400;
 const pictureLimits = { bytes: 100_000, total: 5000 };
+// A shared contact link lets whoever opens it add you, and adds them to your list at the same time.
+const inviteLife = 7 * 86_400_000;
+const maxInvites = 20;
 const maxSubscriptions = 5;
 const maxFcmTokens = 5;
 const fcmTokenPattern = /^[A-Za-z0-9_:-]{100,300}$/;
@@ -43,6 +46,8 @@ export class ContactService {
     }
     // Each person's own profile picture. Like names, pictures are not encrypted for the server.
     sql.exec('CREATE TABLE IF NOT EXISTS pictures (owner TEXT PRIMARY KEY, version TEXT NOT NULL, data BLOB NOT NULL)');
+    sql.exec('CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL)');
+    sql.exec('CREATE INDEX IF NOT EXISTS invites_owner ON invites(owner, expires)');
     sql.exec('CREATE TABLE IF NOT EXISTS rings (room TEXT PRIMARY KEY, caller TEXT NOT NULL, recipient TEXT NOT NULL, expires INTEGER NOT NULL, declined INTEGER NOT NULL DEFAULT 0)');
     sql.exec('CREATE INDEX IF NOT EXISTS rings_recipient ON rings(recipient, expires)');
     sql.exec('CREATE INDEX IF NOT EXISTS rings_expires ON rings(expires)');
@@ -218,6 +223,14 @@ export class ContactService {
       this.sql.exec('UPDATE contacts SET languages = ? WHERE owner = ? AND code = ?', JSON.stringify({ spoken: input.spoken, source: input.source, target: input.target }), owner, code);
       return json({});
     }
+    if (path === '/invite') {
+      this.sql.exec('DELETE FROM invites WHERE expires <= ?', now);
+      const token = randomHex(12);
+      this.sql.exec('INSERT INTO invites (token, owner, expires) VALUES (?, ?, ?)', token, owner, now + inviteLife);
+      this.sql.exec(`DELETE FROM invites WHERE owner = ? AND token NOT IN
+        (SELECT token FROM invites WHERE owner = ? ORDER BY expires DESC LIMIT ?)`, owner, owner, maxInvites);
+      return json({ code: owner, token });
+    }
     if (path === '/save' || path === '/remove') {
       const code = input?.code;
       if (typeof code !== 'string' || !codePattern.test(code) || code === owner) return error('Enter your contact’s code.', 400);
@@ -237,7 +250,20 @@ export class ContactService {
         } else {
           this.sql.exec('INSERT INTO contacts (owner, code, label, added) VALUES (?, ?, ?, ?) ON CONFLICT(owner, code) DO UPDATE SET label = excluded.label', owner, code, label, Date.now());
         }
-        if (!existing) this.onContactAdded(owner, code);
+        // Opened from their link: they get this person in their list too, under the name this person gave.
+        const invited = typeof input.invite === 'string' &&
+          this.first('SELECT 1 FROM invites WHERE token = ? AND owner = ? AND expires > ?', input.invite, code, now);
+        const myLabel = typeof input.myLabel === 'string' ? input.myLabel.trim() : '';
+        let both = Boolean(this.first('SELECT 1 FROM contacts WHERE owner = ? AND code = ?', code, owner));
+        if (invited && !both && myLabel && myLabel.length <= 60 &&
+            this.first('SELECT count(*) AS total FROM contacts WHERE owner = ?', code).total < 100) {
+          this.sql.exec('INSERT INTO contacts (owner, code, label, added) VALUES (?, ?, ?, ?)', code, owner, myLabel, now);
+          both = true;
+          this.onContactAdded(code, owner);
+          // Their open app shows the new contact at once.
+          this.onCall(code);
+        } else if (!existing) this.onContactAdded(owner, code);
+        return json({ both });
       }
       return json({});
     }

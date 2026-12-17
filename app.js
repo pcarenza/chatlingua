@@ -288,6 +288,7 @@ function showIncoming() {
     // Accept and Decline are on the page behind it.
     closeProfile();
     closeMyPicture();
+    closeAddShared();
     // Look again when it stops ringing. The time left is only right if this device's clock is.
     const left = incomingCall.expires - Date.now();
     ringTimer = setTimeout(refreshContacts, left > 0 && left <= 45_000 ? left + 500 : 20_000);
@@ -644,6 +645,87 @@ get('my-picture-remove').addEventListener('click', () => {
   if (window.confirm(t('Remove your picture?'))) savePicture();
 });
 
+// ---- Sharing your contact, and adding someone from their link ----
+const contactLink = /^#add=([a-f0-9]{12})\.([a-f0-9]{24})$/;
+const myNameKey = 'chatlingua.myName';
+get('share-contact').addEventListener('click', async () => {
+  let link;
+  try {
+    const { code, token } = await contactsRequest('/invite', {});
+    // After #, so the code isn't sent to the server or kept in its logs.
+    link = location.origin + '/#add=' + code + '.' + token;
+  } catch (error) {
+    return contactStatus(error.message);
+  }
+  if (android?.share) return android.share(link);
+  if (navigator.share) {
+    try {
+      return await navigator.share({ text: t('Add me on ChatLingua:'), url: link });
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(link);
+    contactStatus(t('Link copied. Send it to the person you want to add.'));
+  } catch {
+    contactStatus(link);
+  }
+});
+const addShared = get('add-shared');
+let sharedContact;
+function closeAddShared() {
+  sharedContact = undefined;
+  if (addShared.open) addShared.close();
+}
+get('add-shared-close').addEventListener('click', closeAddShared);
+addShared.addEventListener('cancel', event => {
+  event.preventDefault();
+  closeAddShared();
+});
+// Opens once the contact list has loaded, which first sets up a contact code for someone who has none.
+async function openSharedLink() {
+  const [, code, invite] = contactLink.exec(location.hash) ?? [];
+  if (!code) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (!contactState) {
+    try { await contactsRequest('/profile', {}); } catch {}
+    // Another refresh may be on its way.
+    for (let i = 0; i < 3 && !contactState; i++) await refreshContacts() || await new Promise(resolve => setTimeout(resolve, 1000));
+    if (!contactState) return contactStatus(t('Could not open the contact link. Try again.'));
+  }
+  if (code === contactState.code) return contactStatus(t('This is your own contact link.'));
+  const known = contactState.contacts.find(contact => contact.code === code);
+  if (known) return openProfile(code);
+  if (call) return;
+  sharedContact = { code, invite };
+  get('add-shared-status').textContent = '';
+  get('add-shared-name').value = '';
+  try { get('add-shared-mine').value = localStorage.getItem(myNameKey) || ''; } catch {}
+  addShared.showModal();
+  get('add-shared-name').focus();
+}
+get('add-shared-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const shared = sharedContact;
+  if (!shared) return;
+  const label = get('add-shared-name').value.trim();
+  const myLabel = get('add-shared-mine').value.trim();
+  if (!label || !myLabel) return;
+  try { localStorage.setItem(myNameKey, myLabel); } catch {}
+  try {
+    const { both } = await contactsRequest('/save', { code: shared.code, label, invite: shared.invite, myLabel });
+    await reloadContacts();
+    if (sharedContact !== shared) return;
+    closeAddShared();
+    contactStatus(both ? t('{name} is now in your contacts, and you are in theirs.', { name: label })
+      : t('Contact saved. The link has expired, so ask {name} to add you too.', { name: label }));
+  } catch (error) {
+    if (sharedContact === shared) get('add-shared-status').textContent = error.message;
+  }
+});
+addEventListener('hashchange', () => { if (contactLink.test(location.hash) && contactState) openSharedLink(); });
+
 function renderContacts(state) {
   const list = get('contact-list');
   const unchanged = contactState && JSON.stringify(contactState.contacts) === JSON.stringify(state.contacts);
@@ -739,6 +821,12 @@ async function refreshContacts() {
   }
 }
 
+// Unlike refreshContacts, waits for a refresh already on its way, whose answer may predate a change just saved, then loads again.
+async function reloadContacts() {
+  while (refreshingContacts) await new Promise(resolve => setTimeout(resolve, 100));
+  return refreshContacts();
+}
+
 function setupContacts() {
   if (get('contacts').hidden) return;
   get('setup-contacts').addEventListener('click', async event => {
@@ -802,6 +890,7 @@ function setupContacts() {
     if (/^[a-f0-9]{36}$/.test(answerRoom)) globalThis.chatlinguaCallAction('answer', answerRoom);
   }
   const chat = /^#chat=(.+)$/.exec(location.hash)?.[1];
+  if (contactLink.test(location.hash)) refreshContacts().then(openSharedLink);
   if (chat) {
     history.replaceState(null, '', location.pathname + location.search);
     globalThis.chatlinguaOpenChat(chat);
@@ -2304,6 +2393,7 @@ async function start({ contact, incoming } = {}) {
   conversations?.close();
   closeProfile();
   closeMyPicture();
+  closeAddShared();
   ui.start.disabled = true;
   get('interface-language').disabled = true;
   if (contactState) renderContacts(contactState);

@@ -153,3 +153,21 @@ test('shows a profile picture only to people who have added each other', options
   assert.equal((await picture(ana, 'DELETE')).status, 200);
   assert.equal(await seen(ben), null);
 });
+
+test('a shared contact link adds both people at once, for seven days', options, async () => {
+  const [ana, ben, eve] = [await person(), await person(), await person()];
+  const { data: { code, token } } = await api('/invite', {}, ana.cookie);
+  assert.equal(code, ana.code);
+  const list = async who => (await api('', undefined, who.cookie)).data.contacts.map(({ code, label }) => [code, label]);
+
+  // A made-up token only adds one way.
+  assert.deepEqual((await api('/save', { code: ana.code, label: 'Ana', invite: 'a'.repeat(24), myLabel: 'Eve' }, eve.cookie)).data, { both: false });
+  assert.deepEqual(await list(ana), []);
+  assert.deepEqual((await api('/save', { code: ana.code, label: 'Ana', invite: token, myLabel: 'Ben' }, ben.cookie)).data, { both: true });
+  assert.deepEqual([await list(ana), await list(ben)], [[[ben.code, 'Ben']], [[ana.code, 'Ana']]]);
+  // Someone else's token for Ana's code doesn't work for Ben's.
+  assert.deepEqual((await api('/save', { code: ben.code, label: 'Ben', invite: token, myLabel: 'Eve' }, eve.cookie)).data, { both: false });
+  // Ana's own name for Ben is kept when he opens it again.
+  await api('/save', { code: ana.code, label: 'Ana', invite: token, myLabel: 'Benjamin' }, ben.cookie);
+  assert.deepEqual(await list(ana), [[ben.code, 'Ben']]);
+});

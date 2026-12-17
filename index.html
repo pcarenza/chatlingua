@@ -56,6 +56,7 @@
       <button id="setup-contacts" type="button">Get my contact code</button>
       <div id="contact-details" hidden>
         <ul id="contact-list" aria-label="Saved contacts"></ul>
+        <button id="share-contact" type="button">Share my contact link</button>
         <details id="contact-add">
           <summary>Add contact or share code</summary>
           <label for="my-code">Your contact code</label>
@@ -208,6 +209,17 @@
     </div>
     <p class="footnote">For translated captions, use desktop Chrome or the ChatLingua Android app. Both speakers need to turn on captions.</p>
   </main>
+  <dialog id="add-shared" class="contact-profile" aria-labelledby="add-shared-title">
+    <button id="add-shared-close" class="close" type="button" aria-label="Close">×</button>
+    <h2 id="add-shared-title" tabindex="-1">Add contact</h2>
+    <p>Someone shared their ChatLingua contact with you. Once you add them, you can message and call each other.</p>
+    <form id="add-shared-form">
+      <label>Their name <input id="add-shared-name" name="their-name" autocomplete="off" maxlength="60" required></label>
+      <label>Your name, as they will see it <input id="add-shared-mine" name="my-name" autocomplete="name" maxlength="60" required></label>
+      <button type="submit">Add contact</button>
+    </form>
+    <p id="add-shared-status" role="status"></p>
+  </dialog>
   <dialog id="my-picture" class="contact-profile" aria-labelledby="my-picture-title">
     <button id="my-picture-close" class="close" type="button" aria-label="Close">×</button>
     <span id="my-picture-large" class="contact-initial" aria-hidden="true"></span>
