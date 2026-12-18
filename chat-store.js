@@ -15,6 +15,7 @@ const validText = text => typeof text === 'string' && text.trim() !== '' && text
 // and a voice message its length in seconds, because a WebM recording doesn't tell the player.
 const fileKinds = {
   sticker: { mimes: ['image/webp'], max: 1_000_000 },
+  photo: { mimes: ['image/jpeg', 'image/gif'], max: 10_000_000 },
   audio: { mimes: ['audio/mpeg', 'audio/mp4'], max: 10_000_000, extra: 'name' },
   video: { mimes: ['video/mp4'], max: 10_000_000, extra: 'name' },
   voice: { mimes: ['audio/webm', 'audio/mp4', 'audio/ogg'], max: 10_000_000, extra: 'seconds' },

@@ -165,3 +165,105 @@ test('without a connection, the app still looks for calls every 20 seconds', opt
   assert.ok(reads.length === 2 && gap >= 19_000, 'one more check, about 20 seconds later: ' + reads.map(Math.round));
   await browser.clear();
 });
+
+// ---- Photos in the call chat ----
+
+// A call between two new people with the chat open for both. The guest's page can be changed before it starts.
+async function chatCall(guestInit) {
+  const [openHost, openGuest] = [await browser.person(), await browser.person()];
+  const host = await openHost(base, { init: () => {
+    const load = window.fetch;
+    window.fetch = async (url, init) => {
+      const response = await load(url, init);
+      if (url === '/api/rooms' && init?.method === 'POST') response.clone().json().then(({ id }) => { window.room = id; });
+      return response;
+    };
+  } });
+  await host.run(() => document.querySelector('#start').click());
+  const room = await until(() => host.run(() => window.room), 'the room');
+  const guest = await openGuest(base + '/?room=' + room, { init: guestInit });
+  await guest.run(() => document.querySelector('#start').click());
+  await until(async () => await statusOf(host) === 'In call' && await statusOf(guest) === 'In call', 'the call');
+  for (const page of [host, guest]) {
+    await until(() => page.run(() => !document.querySelector('#media-attach').disabled), 'the chat');
+    await page.run(() => document.querySelector('#chat-toggle').click());
+  }
+  await sleep(1000);
+  return { host, guest };
+}
+// Picks a photo in the call's photo chooser: drawn on a canvas of this size, or the bytes of this GIF.
+const pickPhoto = (page, { width, height, type = 'image/jpeg', gif }) => page.run(async (width, height, type, gif) => {
+  let data;
+  if (gif) data = Uint8Array.from(atob(gif), char => char.charCodeAt(0));
+  else {
+    const canvas = Object.assign(document.createElement('canvas'), { width, height });
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#c33';
+    context.fillRect(0, 0, width, height);
+    data = await new Promise(resolve => canvas.toBlob(resolve, type));
+  }
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([data], gif ? 'wave.gif' : 'picture', { type: gif ? 'application/octet-stream' : type }));
+  const chooser = document.querySelector('#photo-file');
+  chooser.files = transfer.files;
+  chooser.dispatchEvent(new Event('change'));
+}, width, height, type, gif);
+const shownPhotos = page => page.run(() => [...document.querySelectorAll('#chat-messages img.chat-photo')]
+  .filter(image => image.complete && image.naturalWidth > 0).map(image => [image.naturalWidth, image.naturalHeight, image.alt]));
+
+test('a photo and a GIF sent in the call chat show as images for both people, and open full screen', { ...options, timeout: 120_000 }, async () => {
+  const { host, guest } = await chatCall();
+  const button = await host.run(() => {
+    const photo = document.querySelector('#photo-attach');
+    const { width, height } = photo.getBoundingClientRect();
+    return [width, height, photo.getAttribute('aria-label'), photo.disabled, photo.previousElementSibling.previousElementSibling.id, document.querySelector('#photo-file').accept];
+  });
+  assert.ok(button[0] >= 44 && button[1] >= 44, 'at least 44 px');
+  assert.deepEqual(button.slice(2), ['Send a photo', false, 'media-attach', 'image/*']);
+
+  await pickPhoto(host, { width: 3000, height: 2000, type: 'image/png' });
+  await until(async () => (await shownPhotos(host)).length === 1 && (await shownPhotos(guest)).length === 1, 'the photo on both sides');
+  assert.deepEqual(await shownPhotos(guest), [[2048, 1365, '🖼️ Photo']], 'made smaller on the way');
+  await pickPhoto(host, { gif: 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' });
+  await until(async () => (await shownPhotos(guest)).length === 2, 'the GIF');
+  assert.deepEqual((await shownPhotos(guest))[1], [1, 1, '🖼️ GIF']);
+
+  // The guest answers with a photo of their own.
+  await pickPhoto(guest, { width: 80, height: 50 });
+  await until(async () => (await shownPhotos(host)).length === 3, 'the answer');
+
+  // A tap opens the photo full screen; Escape closes it.
+  const viewer = await guest.run(() => {
+    document.querySelector('#chat-messages img.chat-photo').click();
+    const dialog = document.querySelector('dialog.photo-viewer');
+    return [dialog.open, dialog.querySelector('img').src.startsWith('blob:'), [...dialog.querySelectorAll('button, a')].some(item => !item.hidden && item.textContent === 'Close')];
+  });
+  assert.deepEqual(viewer, [true, true, true]);
+  await guest.press('Escape', 27);
+  assert.equal(await guest.run(() => document.querySelector('dialog.photo-viewer').open), false);
+});
+
+test('a partner whose app does not know photos gets nothing, and the sender is told', { ...options, timeout: 120_000 }, async () => {
+  // This guest leaves out the sign that it can receive photos, as an older version would.
+  const { host, guest } = await chatCall(() => {
+    const { send } = RTCDataChannel.prototype;
+    RTCDataChannel.prototype.send = function (data) {
+      if (typeof data === 'string' && data.includes('"photos"')) {
+        const message = JSON.parse(data);
+        delete message.photos;
+        data = JSON.stringify(message);
+      }
+      return send.call(this, data);
+    };
+  });
+  await pickPhoto(host, { width: 60, height: 40 });
+  await until(async () => await host.run(() => document.querySelector('#chat-status').textContent)
+    === 'Your partner needs the latest version of ChatLingua to receive photos.', 'the message about the update');
+  await sleep(1500);
+  for (const page of [host, guest]) {
+    assert.equal(await page.run(() => document.querySelectorAll('#chat-messages .chat-message').length), 0, 'nothing is in the chat');
+  }
+  // The guest's photos still reach the host, whose app does know photos.
+  await pickPhoto(guest, { width: 60, height: 40 });
+  await until(async () => (await shownPhotos(host)).length === 1, 'the photo from the other direction');
+});

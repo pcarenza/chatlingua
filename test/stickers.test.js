@@ -963,6 +963,33 @@ test('sound and video are checked strictly', options, async () => {
   assert.deepEqual(results, ['file', 'file', 'file', ...Array(10).fill('unreadable'), 'file']);
 });
 
+test('photos are checked strictly', options, async () => {
+  const page = await openTab(await browser.person());
+  await page.run(() => chat.sync.stop());
+  const results = await page.run(async () => {
+    const { store } = chat;
+    const at = Date.now();
+    const key = 'A'.repeat(43);
+    const photo = { key, size: 100, mime: 'image/jpeg' };
+    let later = 0;
+    const receive = payload => store.receive('c', { id: crypto.randomUUID(), key: 'k', at: at + later++, payload }).then(() => {});
+    await receive({ type: 'file', kind: 'photo', at, file: photo });
+    await receive({ type: 'file', kind: 'photo', at, file: { ...photo, mime: 'image/gif' } });
+    await receive({ type: 'file', kind: 'photo', at, file: { ...photo, size: 10_000_000 } });
+    await receive({ type: 'file', kind: 'photo', at, replyTo: crypto.randomUUID(), file: photo });
+    await receive({ type: 'file', kind: 'photo', at, file: { ...photo, mime: 'image/png' } });
+    await receive({ type: 'file', kind: 'photo', at, file: { ...photo, mime: 'image/webp' } });
+    await receive({ type: 'file', kind: 'photo', at, file: { ...photo, size: 10_000_001 } });
+    await receive({ type: 'file', kind: 'photo', at, file: { ...photo, name: 'photo.jpg' } });
+    await receive({ type: 'file', kind: 'photo', at, file: { ...photo, seconds: 3 } });
+    await receive({ type: 'file', kind: 'photo', at, file: { key, size: 100 } });
+    await receive({ type: 'file', kind: 'sticker', at, file: { ...photo } });
+    const history = await store.history('c');
+    return history.filter(({ kind }) => kind !== 'key-changed').map(({ kind, file }) => kind ?? (file && 'file'));
+  });
+  assert.deepEqual(results, ['file', 'file', 'file', 'file', ...Array(7).fill('unreadable')]);
+});
+
 // Counts the blob: addresses that are in use on a page.
 const trackUrls = page => page.run(() => {
   const live = window.live = new Set();

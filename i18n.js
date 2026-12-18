@@ -78,6 +78,15 @@ File could not be sent.|No se pudo enviar el archivo.|Impossible d’envoyer le 
 File could not be received.|No se pudo recibir el archivo.|Impossible de recevoir le fichier.|Não foi possível receber o arquivo.
 Update the Android app to send music and videos.|Actualiza la app de Android para enviar música y vídeos.|Mettez à jour l’application Android pour envoyer de la musique et des vidéos.|Atualize o app Android para enviar músicas e vídeos.
 Files in saved chat can be up to 10 MB.|Los archivos del chat guardado pueden tener hasta 10 MB.|Les fichiers des discussions enregistrées peuvent faire jusqu’à 10 Mo.|Os arquivos das conversas salvas podem ter até 10 MB.
+Send a photo|Enviar una foto|Envoyer une photo|Enviar uma foto
+Photo|Foto|Photo|Foto
+Share|Compartir|Partager|Compartilhar
+Choose a photo (JPEG, PNG, WebP or GIF).|Elige una foto (JPEG, PNG, WebP o GIF).|Choisissez une photo (JPEG, PNG, WebP ou GIF).|Escolha uma foto (JPEG, PNG, WebP ou GIF).
+GIFs can be up to 10 MB.|Los GIF pueden tener hasta 10 MB.|Les GIF peuvent faire jusqu’à 10 Mo.|Os GIFs podem ter até 10 MB.
+Your partner needs the latest version of ChatLingua to receive photos.|La otra persona necesita la última versión de ChatLingua para recibir fotos.|Votre interlocuteur a besoin de la dernière version de ChatLingua pour recevoir des photos.|A outra pessoa precisa da versão mais recente do ChatLingua para receber fotos.
+This device can’t show this photo.|Este dispositivo no puede mostrar esta foto.|Cet appareil ne peut pas afficher cette photo.|Este dispositivo não consegue mostrar esta foto.
+Photo could not be sent.|No se pudo enviar la foto.|Impossible d’envoyer la photo.|Não foi possível enviar a foto.
+Update the Android app to send photos.|Actualiza la app de Android para enviar fotos.|Mettez à jour l’application Android pour envoyer des photos.|Atualize o app Android para enviar fotos.
 There is not enough space on this device.|No hay suficiente espacio en este dispositivo.|Il n’y a pas assez d’espace sur cet appareil.|Não há espaço suficiente neste dispositivo.
 Web {version}|Web {version}|Web {version}|Web {version}
 Android app {version}|App de Android {version}|Application Android {version}|App Android {version}

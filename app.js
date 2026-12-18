@@ -4,6 +4,7 @@ import { browserTranslator, serverTranslator, translateText } from './translatio
 import { androidRecognition, speechRestart, androidStickerImport, androidTranslator, androidVoice } from './android-bridge.js';
 import { localizeInterface } from './i18n.js';
 import { mediaFormat, mediaLabel, mediaTypes } from './media.js';
+import { openPhotoViewer, photoLabel, photoMaxBytes, photoTypes, preparePhoto, validPhoto } from './photos.js';
 import { createRinger } from './ringer.js';
 import { FILTERS, createFilterPipeline, defaultIntensity } from './video-filters.js';
 import { EMOJIS, FACE_EFFECTS, defaultEmoji, faceModelLoaded, loadFaceModel } from './face-effects.js';
@@ -1139,6 +1140,7 @@ function updateChatAvailability() {
   ui['chat-status'].hidden = Boolean(ready);
   get('sticker-toggle').disabled = !ready;
   get('media-attach').disabled = !ready;
+  get('photo-attach').disabled = !ready;
   get('partner-diagnostics').disabled = !ready;
   if (!ready) closeStickerPicker();
 }
@@ -1212,7 +1214,7 @@ function validChatId(id) {
 
 function displayedText(record) {
   if (record.deleted) return t('Message deleted');
-  if (record.media) return mediaLabel(record.media);
+  if (record.media) return chatMediaLabel(record.media);
   return record.sticker ? t('Sticker') : record.body.textContent;
 }
 
@@ -1545,7 +1547,7 @@ function handleChatSubmit(event) {
 }
 
 function handleChatLogClick(event) {
-  if (chatBar.contains(event.target) || event.target.closest?.('.chat-media')) return;
+  if (chatBar.contains(event.target) || event.target.closest?.('.chat-media, .chat-photo')) return;
   const quote = event.target.closest?.('.chat-quote');
   if (quote?.dataset.target) {
     jumpToChat(quote.dataset.target);
@@ -1893,15 +1895,41 @@ const mediaMaxBytes = 50_000_000;
 const mediaChunkBytes = 16_384;
 let mediaSending = false;
 
+// Photos and GIFs travel the same way, but only in calls: saved chat has its own message kind for them.
+const isPhoto = media => Object.hasOwn(photoTypes, media.format);
+const chatMediaLabel = media => isPhoto(media) ? photoLabel(photoTypes[media.format], t) : mediaLabel(media);
+const mediaMime = format => Object.hasOwn(mediaTypes, format) ? mediaTypes[format] : photoTypes[format];
+
+function showPhoto(record, follow) {
+  const image = document.createElement('img');
+  image.className = 'chat-photo';
+  image.alt = chatMediaLabel(record.media);
+  image.tabIndex = 0;
+  image.setAttribute('role', 'button');
+  const open = () => record.blob && openPhotoViewer(record.blob, image.alt, t);
+  image.addEventListener('click', open);
+  image.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    open();
+  });
+  image.addEventListener('error', () => { if (record.url) mediaNote(record, t('This device can’t show this photo.')); });
+  const log = ui['chat-messages'];
+  if (follow) image.addEventListener('load', () => { log.scrollTop = log.scrollHeight; }, { once: true });
+  image.src = record.url;
+  record.body.replaceChildren(image);
+}
+
 function showMedia(record, blob) {
   if (record.deleted) return;
   const log = ui['chat-messages'];
   const follow = record.fromSelf || log.scrollHeight - log.scrollTop - log.clientHeight < 200;
   record.blob = blob;
   record.url = URL.createObjectURL(blob);
+  if (isPhoto(record.media)) return showPhoto(record, follow);
   const name = document.createElement('span');
   name.className = 'chat-media-name';
-  name.textContent = mediaLabel(record.media);
+  name.textContent = chatMediaLabel(record.media);
   const player = document.createElement(record.media.format === 'mp4' ? 'video' : 'audio');
   player.className = 'chat-media';
   player.controls = true;
@@ -1934,26 +1962,38 @@ function mediaProgress(record, done) {
   mediaNote(record, text);
 }
 
-async function sendMedia(file) {
+async function sendMedia(file, photo = false) {
   const session = call;
   if (session?.channel?.readyState !== 'open') return;
-  if (!session.remoteMedia) return flashChatStatus(t('Your partner needs the latest version of ChatLingua to receive files.'));
+  if (photo ? !session.remotePhotos : !session.remoteMedia) {
+    return flashChatStatus(t(photo ? 'Your partner needs the latest version of ChatLingua to receive photos.' : 'Your partner needs the latest version of ChatLingua to receive files.'));
+  }
   if (mediaSending) return flashChatStatus(t('Wait for the current file to finish sending.'));
-  if (file.size > mediaMaxBytes) return flashChatStatus(t('Files can be up to 50 MB.'));
+  if (!photo && file.size > mediaMaxBytes) return flashChatStatus(t('Files can be up to 50 MB.'));
   mediaSending = true;
   let record;
   try {
-    const format = await mediaFormat(file).catch(() => undefined);
+    let format, blob = file;
+    if (photo) {
+      // Made smaller first, and without where it was taken. A GIF is sent as it is.
+      try {
+        const prepared = await preparePhoto(file);
+        blob = prepared.blob;
+        format = prepared.mime === photoTypes.gif ? 'gif' : 'jpg';
+      } catch (error) {
+        return flashChatStatus(t(error.message));
+      }
+    } else format = await mediaFormat(file).catch(() => undefined);
     if (call !== session) return;
     if (!format) return flashChatStatus(t('Choose an MP3, M4A or MP4 file.'));
-    const media = { format, name: file.name.slice(0, 120) || format, size: file.size };
+    const media = { format, name: photo ? 'photo.' + format : file.name.slice(0, 120) || format, size: blob.size };
     const id = newChatId();
     const replyTo = compose?.mode === 'reply' && chatRecords.has(compose.id) ? compose.id : undefined;
     const channel = session.peer.createDataChannel('media');
-    addChatMessage(mediaLabel(media), true, undefined, { id, replyTo, media });
+    addChatMessage(chatMediaLabel(media), true, undefined, { id, replyTo, media });
     record = chatRecords.get(id);
     record.channel = channel;
-    showMedia(record, file.slice(0, file.size, mediaTypes[format]));
+    showMedia(record, blob.slice(0, blob.size, mediaMime(format)));
     if (compose?.mode === 'reply') clearCompose();
     mediaProgress(record, 0);
     diag('media-send', format + ' bytes=' + file.size);
@@ -1966,8 +2006,8 @@ async function sendMedia(file) {
       await Promise.race([new Promise(resolve => { channel.onopen = resolve; }), received]);
     }
     channel.send(JSON.stringify({ id, replyTo, ...media }));
-    for (let start = 0; start < file.size; start += 1_048_576) {
-      const block = await file.slice(start, start + 1_048_576).arrayBuffer();
+    for (let start = 0; start < blob.size; start += 1_048_576) {
+      const block = await blob.slice(start, start + 1_048_576).arrayBuffer();
       for (let offset = 0; offset < block.byteLength; offset += mediaChunkBytes) {
         await waitForDrain(channel);
         channel.send(block.slice(offset, offset + mediaChunkBytes));
@@ -1996,16 +2036,18 @@ function receiveMedia(session, channel) {
   channel.onclose = () => {
     if (record && received < record.media.size) mediaNote(record, t('File could not be received.'));
   };
-  channel.onmessage = event => {
+  channel.onmessage = async event => {
     if (call !== session) return channel.close();
     if (!record) {
       let header;
       try { header = JSON.parse(event.data); } catch {}
       const { id, format, name, size, replyTo } = header || {};
-      if (!validChatId(id) || chatRecords.has(id) || !Object.hasOwn(mediaTypes, format) || typeof name !== 'string'
-        || !name || name.length > 120 || !Number.isInteger(size) || size < 12 || size > mediaMaxBytes) return channel.close();
+      const photo = Object.hasOwn(photoTypes, format);
+      if (!validChatId(id) || chatRecords.has(id) || !(photo || Object.hasOwn(mediaTypes, format)) || typeof name !== 'string'
+        || !name || name.length > 120 || (photo && name !== 'photo.' + format) || !Number.isInteger(size) || size < 12
+        || size > (photo ? photoMaxBytes : mediaMaxBytes)) return channel.close();
       const media = { format, name, size };
-      addChatMessage(mediaLabel(media), false, undefined, { id, replyTo: validChatId(replyTo) ? replyTo : undefined, media });
+      addChatMessage(chatMediaLabel(media), false, undefined, { id, replyTo: validChatId(replyTo) ? replyTo : undefined, media });
       record = chatRecords.get(id);
       record.channel = channel;
       mediaProgress(record, 0);
@@ -2021,17 +2063,24 @@ function receiveMedia(session, channel) {
       pending = 0;
     }
     if (received < record.media.size) return mediaProgress(record, received);
-    showMedia(record, new Blob(parts, { type: mediaTypes[record.media.format] }));
+    const blob = new Blob(parts, { type: mediaMime(record.media.format) });
     parts = [];
-    diag('media-received', record.media.format + ' bytes=' + received);
-    channel.send('done');
+    // A photo is only shown if it really is one.
+    if (isPhoto(record.media) && !validPhoto(new Uint8Array(await blob.arrayBuffer()), blob.type)) {
+      mediaNote(record, t('This device can’t show this photo.'));
+      diag('media-invalid', record.media.format);
+    } else {
+      showMedia(record, blob);
+      diag('media-received', record.media.format + ' bytes=' + received);
+    }
+    if (channel.readyState === 'open') channel.send('done');
   };
 }
 
 async function forwardMedia(record) {
   selectChat(undefined);
   if (!record.blob) return flashChatStatus(t('Could not forward this message.'));
-  const file = new File([record.blob], record.media.name, { type: mediaTypes[record.media.format] });
+  const file = new File([record.blob], record.media.name, { type: mediaMime(record.media.format) });
   try {
     if (!navigator.canShare({ files: [file] })) throw new Error('unsupported');
     await navigator.share({ files: [file] });
@@ -2050,6 +2099,16 @@ get('media-file').addEventListener('change', event => {
   const [file] = event.currentTarget.files;
   event.currentTarget.value = '';
   if (file) sendMedia(file);
+});
+get('photo-attach').querySelector('.icon').innerHTML = icon('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>');
+get('photo-attach').addEventListener('click', () => {
+  if (android && typeof android.canPickFiles !== 'function') return flashChatStatus(t('Update the Android app to send photos.'));
+  get('photo-file').click();
+});
+get('photo-file').addEventListener('change', event => {
+  const [file] = event.currentTarget.files;
+  event.currentTarget.value = '';
+  if (file) sendMedia(file, true);
 });
 
 function sendCaption(session, message) {
@@ -2173,7 +2232,7 @@ function connectChannel(session, channel) {
     updateChatAvailability();
     get('add-call-contact').disabled = false;
     // media: this version can receive files on a separate data channel.
-    sendCaption(session, { type: 'language', locale: ui.spoken.value, media: 1, web: buildVersion, app: appVersion });
+    sendCaption(session, { type: 'language', locale: ui.spoken.value, media: 1, photos: 1, web: buildVersion, app: appVersion });
     diag('channel-open', `spoken=${ui.spoken.value} source=${ui.source.value} target=${ui.target.value}`);
   };
   channel.onclose = () => {
@@ -2214,6 +2273,7 @@ function connectChannel(session, channel) {
       if (!message || !Object.hasOwn(languages, message.locale)) return;
       if (message.type === 'language') {
         if (message.media) session.remoteMedia = true;
+        if (message.photos) session.remotePhotos = true;
         if (typeof message.web === 'string' && !session.remoteVersion) {
           session.remoteVersion = versionText(message.web, typeof message.app === 'string' ? message.app : '');
           showVersions();
@@ -2953,7 +3013,7 @@ ui['chat-close'].addEventListener('click', () => openChat(false, true));
   };
   panel.addEventListener('pointerdown', event => {
     // Leave the text box, buttons and sticker grid alone so typing and tapping still work.
-    if (event.target.closest('input, textarea, button, .sticker-picker, .chat-actions, .chat-media')) return;
+    if (event.target.closest('input, textarea, button, .sticker-picker, .chat-actions, .chat-media, .chat-photo')) return;
     start(event, 'hide');
   });
   pull.addEventListener('pointerdown', event => start(event, 'show'));

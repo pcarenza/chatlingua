@@ -952,3 +952,192 @@ test('Android single-translator cache switches source languages without breaking
   assert.deepEqual(checks.prepares, [['es', 'en'], ['fr', 'en'], ['es', 'en']]);
   assert.equal(checks.releases.length, 2);
 });
+
+// ---- Photos and GIFs in the conversation screen ----
+
+// Two people who have each other as contacts, with the app's own conversation screen open for both.
+async function photoScreens() {
+  const [openAna, openBen] = [await browser.person(), await browser.person()];
+  const [setupAna, setupBen] = await Promise.all([openAna(base), openBen(base)]);
+  const setup = page => page.run(async () => {
+    localStorage.setItem('chatlingua.savedChat', '1');
+    return (await (await fetch('/api/contacts/profile', { method: 'POST', body: '{}' })).json()).code;
+  });
+  const [anaCode, benCode] = await Promise.all([setup(setupAna), setup(setupBen)]);
+  const save = (page, code) => page.run(async code => (await fetch('/api/contacts/save', { method: 'POST', body: JSON.stringify({ code, label: 'Friend' }) })).ok, code);
+  assert.ok(await save(setupAna, benCode));
+  assert.ok(await save(setupBen, anaCode));
+  await Promise.all([setupAna.close(), setupBen.close()]);
+  const [ana, ben] = await Promise.all([openAna(base), openBen(base)]);
+  return {
+    ana, ben, anaCode, benCode, openBen,
+    start: page => until(() => page.run(() => {
+      document.querySelector('.contact-line')?.click();
+      const button = document.querySelector('.conversation-open');
+      button?.click();
+      return !!button;
+    }), 'opening the conversation'),
+    connected: page => until(() => page.run(() => document.querySelector('.conversation details p').textContent
+      && !document.querySelector('.conversation [role="status"]').textContent), 'a connection'),
+    // Picks a file in the photo button's chooser. Bytes come from the test, or from a canvas of this size, or are zeros after a head.
+    choose: (page, { name, base64, canvas, head, size, type = '' }) => page.run(async (name, base64, canvas, head, size, type) => {
+      let data;
+      if (canvas) {
+        const picture = Object.assign(document.createElement('canvas'), { width: canvas.width, height: canvas.height });
+        const context = picture.getContext('2d');
+        context.fillStyle = '#c33';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = '#36c';
+        context.fillRect(0, 0, canvas.width / 2, canvas.height / 2);
+        data = await new Promise(resolve => picture.toBlob(resolve, type));
+      } else if (base64) data = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+      else {
+        data = new Uint8Array(size);
+        data.set(new TextEncoder().encode(head));
+      }
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([data], name, { type }));
+      const chooser = document.querySelector('.conversation .photo-attach + input[type=file]');
+      chooser.files = transfer.files;
+      chooser.dispatchEvent(new Event('change'));
+    }, name, base64, canvas, head, size, type),
+    // The photos on the screen that really show something.
+    photos: page => page.run(() => [...document.querySelectorAll('.conversation .chat-photo')]
+      .filter(image => image.complete && image.naturalWidth > 0).map(image => [image.naturalWidth, image.naturalHeight, image.alt])),
+    error: page => page.run(() => {
+      const error = document.querySelector('.conversation [role="alert"]');
+      return error.hidden ? '' : error.textContent;
+    }),
+    // The newest file saved on this device for this contact: its type and bytes.
+    saved: (page, other) => page.run(async other => {
+      const { openChatStore } = await import('/chat-store.js');
+      const store = await openChatStore();
+      const message = (await store.history(other)).filter(({ file }) => file).at(-1);
+      const data = await store.file(other, message.from, message.id);
+      store.close();
+      let text = '';
+      for (let i = 0; i < data.length; i += 8192) text += String.fromCharCode(...data.subarray(i, i + 8192));
+      return { kind: message.file.kind, mime: message.file.mime, base64: btoa(text) };
+    }, other),
+  };
+}
+const tinyGif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+test('a photo sent in saved chat shows as an image on the other side, also when they were away, and answers a reply', { ...options, timeout: 120_000 }, async () => {
+  const { ana, ben, openBen, start, connected, choose, photos } = await photoScreens();
+  await Promise.all([start(ana), start(ben)]);
+  await Promise.all([connected(ana), connected(ben)]);
+  const button = await ana.run(() => {
+    const photo = document.querySelector('.conversation .photo-attach');
+    const { width, height } = photo.getBoundingClientRect();
+    return [width, height, photo.getAttribute('aria-label'), photo.disabled, photo.previousElementSibling.previousElementSibling.className,
+      photo.nextElementSibling.accept];
+  });
+  assert.ok(button[0] >= 44 && button[1] >= 44, 'at least 44 px');
+  assert.deepEqual(button.slice(2), ['Send a photo', false, 'media-attach', 'image/*'], 'a button next to the music button');
+
+  // Sent at once, and the text being written stays.
+  await ana.run(() => { document.querySelector('.conversation textarea').value = 'keep me'; });
+  await choose(ana, { name: 'one.jpg', canvas: { width: 60, height: 40 }, type: 'image/jpeg' });
+  await until(async () => (await photos(ana)).length === 1 && (await photos(ben)).length === 1, 'the photo on both sides');
+  assert.deepEqual(await photos(ben), [[60, 40, '🖼️ Photo']]);
+  assert.equal(await ana.run(() => document.querySelector('.conversation textarea').value), 'keep me');
+  // Someone who was away gets it when they come back.
+  await ben.close();
+  await choose(ana, { name: 'two.jpg', canvas: { width: 50, height: 30 }, type: 'image/jpeg' });
+  await until(() => ana.run(() => document.querySelectorAll('.conversation .chat-photo').length === 2), 'the second photo');
+  const back = await openBen(base);
+  await start(back);
+  await until(async () => (await photos(back)).length === 2, 'both photos after coming back');
+  assert.deepEqual((await photos(back)).map(([width, height]) => [width, height]), [[60, 40], [50, 30]]);
+  // A photo can answer a message, and a quote of it says what it is.
+  await back.run(() => [...document.querySelectorAll('.conversation article:last-child footer button')].find(item => item.textContent === 'Reply').click());
+  assert.equal(await back.run(() => document.querySelector('.conversation form blockquote').textContent), '🖼️ Photo');
+  await choose(back, { name: 'three.jpg', canvas: { width: 40, height: 40 }, type: 'image/jpeg' });
+  await until(async () => (await photos(ana)).length === 3, 'the answering photo');
+  assert.equal(await ana.run(() => document.querySelector('.conversation article:last-child blockquote').textContent), '🖼️ Photo');
+  assert.equal(await back.run(() => document.querySelector('.conversation form').firstElementChild.children.length), 0, 'the reply was used up');
+
+  // Tapping a photo shows it full screen; Escape closes it first. Opened with a real key, because Chrome lets one Escape
+  // close every dialog that a script opened without the person's input.
+  await ana.run(() => document.querySelector('.conversation .chat-photo').focus());
+  await ana.press('Enter', 13);
+  const viewer = await ana.run(() => {
+    const dialog = document.querySelector('dialog.photo-viewer');
+    const image = dialog.querySelector('img');
+    const controls = [...dialog.querySelectorAll('button, a')].filter(item => !item.hidden);
+    return [dialog.open, image.src.startsWith('blob:'), controls.map(item => item.textContent), controls.every(item => item.getBoundingClientRect().height >= 44),
+      document.querySelector('.conversation').open];
+  });
+  assert.equal(viewer[0] && viewer[1] && viewer[3] && viewer[4], true);
+  assert.equal(viewer[2][0], 'Close');
+  assert.equal(viewer[2].length, 2, 'Close and one of Share or Save');
+  await ana.press('Escape', 27);
+  assert.deepEqual(await ana.run(() => [document.querySelector('dialog.photo-viewer').open, document.querySelector('.conversation').open]), [false, true]);
+  assert.equal(await ana.run(() => document.querySelector('dialog.photo-viewer img').hasAttribute('src')), false, 'its picture is let go');
+  assert.equal(await ana.run(() => {
+    document.querySelector('.conversation .chat-photo').click();
+    const open = androidBack() && !document.querySelector('dialog.photo-viewer').open && document.querySelector('.conversation').open;
+    return open;
+  }), true, 'Back on Android closes the photo before the conversation');
+});
+
+test('a large PNG arrives as a JPEG of at most 2048 px, a GIF arrives byte for byte, and what is not a photo says so', { ...options, timeout: 120_000 }, async () => {
+  const { ana, ben, anaCode, benCode, start, connected, choose, photos, error, saved } = await photoScreens();
+  await Promise.all([start(ana), start(ben)]);
+  await Promise.all([connected(ana), connected(ben)]);
+
+  await choose(ana, { name: 'big.png', canvas: { width: 3000, height: 2000 }, type: 'image/png' });
+  await until(async () => (await photos(ben)).length === 1, 'the big photo');
+  assert.deepEqual((await photos(ben))[0].slice(0, 2), [2048, 1365], 'the longest side is 2048');
+  const jpeg = await saved(ben, anaCode);
+  assert.deepEqual([jpeg.kind, jpeg.mime, Buffer.from(jpeg.base64, 'base64').subarray(0, 3).toString('hex')], ['photo', 'image/jpeg', 'ffd8ff']);
+  // Small ones are not made bigger.
+  await choose(ana, { name: 'small.png', canvas: { width: 30, height: 20 }, type: 'image/png' });
+  await until(async () => (await photos(ben)).length === 2, 'the small photo');
+  assert.deepEqual((await photos(ben))[1].slice(0, 2), [30, 20]);
+
+  // A GIF is not touched, even if the file's type is wrong.
+  await choose(ana, { name: 'wave.gif', base64: tinyGif, type: 'application/octet-stream' });
+  await until(async () => (await photos(ben)).length === 3, 'the GIF');
+  assert.equal((await photos(ben))[2][2], '🖼️ GIF');
+  const gif = await saved(ben, anaCode);
+  assert.deepEqual([gif.mime, gif.base64], ['image/gif', tinyGif]);
+  assert.deepEqual(await saved(ana, benCode).then(({ base64 }) => base64), tinyGif, 'the sender keeps the same bytes');
+
+  // What is not a photo, or does not fit, says so and sends nothing.
+  const articles = () => ana.run(() => document.querySelectorAll('.conversation article').length);
+  const before = await articles();
+  await choose(ana, { name: 'notes.txt', base64: Buffer.from('just some text').toString('base64'), type: 'text/plain' });
+  await until(async () => await error(ana) === 'Choose a photo (JPEG, PNG, WebP or GIF).', 'the type text');
+  await choose(ana, { name: 'huge.gif', head: 'GIF89a', size: 10_000_001, type: 'image/gif' });
+  await until(async () => await error(ana) === 'GIFs can be up to 10 MB.', 'the GIF size text');
+  assert.equal(await articles(), before, 'nothing was sent');
+  await until(async () => (await photos(ana)).length === 3, 'the sender shows all three');
+  assert.deepEqual(await photos(ana), [[2048, 1365, '🖼️ Photo'], [30, 20, '🖼️ Photo'], [1, 1, '🖼️ GIF']]);
+  assert.equal((await photos(ben)).length, 3, 'and nothing more arrived');
+});
+
+test('a file that says it is a photo but is not never becomes an image', { ...options, timeout: 90_000 }, async () => {
+  const [openAna, openBen] = [await browser.person(), await browser.person()];
+  const [ana, setup] = [await openTab(openAna), await openBen(base)];
+  const benCode = await setup.run(async () => {
+    localStorage.setItem('chatlingua.savedChat', '1');
+    return (await (await fetch('/api/contacts/profile', { method: 'POST', body: '{}' })).json()).code;
+  });
+  await ana.save(benCode);
+  await setup.run(code => fetch('/api/contacts/save', { method: 'POST', body: JSON.stringify({ code, label: 'Friend' }) }), ana.code);
+  await setup.close();
+  const ben = await openBen(base);
+  await until(() => ben.run(() => {
+    document.querySelector('.contact-line')?.click();
+    const button = document.querySelector('.conversation-open');
+    button?.click();
+    return !!button;
+  }), 'opening the conversation');
+  await ana.online();
+  // The sender here is a bare test tab, which sends the bytes it is given.
+  await ana.run((code, text) => chat.sync.sendFile(code, { kind: 'photo', mime: 'image/jpeg', data: new TextEncoder().encode(text) }), benCode, 'this is not a picture at all');
+  await until(() => ben.run(() => document.querySelector('.conversation .chat-file .chat-media-status')?.textContent === 'This device can’t show this photo.'), 'the note');
+  assert.equal(await ben.run(() => document.querySelectorAll('.conversation .chat-file img').length), 0, 'no image was made');
+});

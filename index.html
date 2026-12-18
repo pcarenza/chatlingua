@@ -10,6 +10,7 @@
   <link rel="modulepreload" href="/conversations.js">
   <link rel="modulepreload" href="/stickers.js">
   <link rel="modulepreload" href="/media.js">
+  <link rel="modulepreload" href="/photos.js">
   <link rel="modulepreload" href="/translation.js">
   <link rel="modulepreload" href="/android-bridge.js">
   <link rel="modulepreload" href="/i18n.js">
@@ -151,6 +152,8 @@
             <button id="sticker-toggle" type="button" aria-label="Stickers" aria-expanded="false" aria-controls="sticker-picker" hidden><span class="icon"></span></button>
             <button id="media-attach" type="button" aria-label="Send music or video" disabled><span class="icon"></span></button>
             <input id="media-file" type="file" accept=".mp3,.m4a,.mp4,audio/*,video/mp4" hidden>
+            <button id="photo-attach" type="button" aria-label="Send a photo" disabled><span class="icon"></span></button>
+            <input id="photo-file" type="file" accept="image/*" hidden>
             <label for="chat-input" class="visually-hidden">Message</label>
             <input id="chat-input" name="message" type="text" placeholder="Write a message" maxlength="1000" autocomplete="off" enterkeyhint="send" disabled>
             <button id="chat-send" type="submit" disabled>Send</button>

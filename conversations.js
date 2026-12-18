@@ -3,6 +3,7 @@ import { safetyCode } from './chat-crypto.js';
 import { maxText, openChatStore, voiceMaxSeconds } from './chat-store.js';
 import { createChatSync } from './chat-sync.js';
 import { cleanMediaName, mediaFormat, mediaKind, mediaLabel, mediaTypes } from './media.js';
+import { openPhotoViewer, photoLabel, preparePhoto, validPhoto } from './photos.js';
 import { addSticker, showStickers, validWebp } from './stickers.js';
 import { serverTranslator, translateText } from './translation.js';
 
@@ -133,6 +134,24 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     const [file] = chooser.files;
     chooser.value = '';
     if (file && active) sendMedia(active, file);
+  });
+  const photoButton = button('', form, () => {
+    const android = globalThis.ChatLinguaAndroid;
+    if (android && typeof android.canPickFiles !== 'function') return showError('Update the Android app to send photos.');
+    photoChooser.click();
+  });
+  photoButton.className = 'photo-attach';
+  photoButton.setAttribute('aria-label', t('Send a photo'));
+  photoButton.innerHTML = '<span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></span>';
+  // After the chooser for sound and video, which tests and other code find first.
+  const photoChooser = make('input', '', form);
+  photoChooser.type = 'file';
+  photoChooser.accept = 'image/*';
+  photoChooser.hidden = true;
+  photoChooser.addEventListener('change', () => {
+    const [file] = photoChooser.files;
+    photoChooser.value = '';
+    if (file && active) sendPhoto(active, file);
   });
   const input = make('textarea', '', form);
   input.rows = 2;
@@ -326,6 +345,27 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       if (active === screen) showError(error?.name === 'QuotaExceededError' ? 'There is not enough space on this device.' : 'File could not be sent.');
     }
   }
+  // A photo or GIF, sent at once like a sticker. Photos are made smaller first, and lose where they were taken.
+  async function sendPhoto(screen, file) {
+    const replyTo = screen.mode === 'reply' ? screen.message.id : undefined;
+    showError();
+    try {
+      let photo;
+      try {
+        photo = await preparePhoto(file);
+      } catch (error) {
+        if (active === screen) showError(error.message);
+        return;
+      }
+      if (active !== screen) return;
+      const data = new Uint8Array(await photo.blob.arrayBuffer());
+      await ready;
+      await sync.sendFile(screen.contact.code, { kind: 'photo', mime: photo.mime, data, replyTo });
+      sent(screen, replyTo);
+    } catch (error) {
+      if (active === screen) showError(error?.name === 'QuotaExceededError' ? 'There is not enough space on this device.' : 'Photo could not be sent.');
+    }
+  }
   // ---- Voice messages: recorded here and sent like a song ----
   const voiceTypes = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'];
   const clock = seconds => Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
@@ -414,7 +454,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     }
     send.textContent = t(mode === 'edit' ? 'Save' : 'Send');
     // Edits are for text only.
-    stickerButton.disabled = attach.disabled = mode === 'edit';
+    stickerButton.disabled = attach.disabled = photoButton.disabled = mode === 'edit';
     if (mode === 'edit') closePicker();
     if (mode) {
       make('span', mode === 'edit' ? 'Editing message' : 'Replying to message', context);
@@ -563,19 +603,23 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
 
   // The quote or reply preview of a sticker, sound or video.
   const fileLabel = file => file.kind === 'sticker' ? t('Sticker')
+    : file.kind === 'photo' ? photoLabel(file.mime, t)
     : file.kind === 'voice' ? '🎤 ' + t('Voice message') + ' · ' + clock(file.seconds)
     : mediaLabel({ format: file.mime === mediaTypes.mp4 ? 'mp4' : 'm4a', name: file.name });
 
-  // A sticker, sound or video. When the message changes, the row is updated in place by row.update, so that a player which is
+  // A sticker, photo, sound or video. When the message changes, the row is updated in place by row.update, so that a player which is
   // playing, or an image that is shown, is never replaced. row.showNote shows a change of progress.
   function renderFile(row, body, message) {
     const screen = active;
-    const media = message.file.kind !== 'sticker';
+    const { kind } = message.file;
+    // Stickers and photos are images; sound and video have a name and a player.
+    const media = kind !== 'sticker' && kind !== 'photo';
+    const withNote = kind !== 'sticker';
     row.classList.add('chat-file');
     row.tabIndex = 0;
-    row.addEventListener('click', event => { if (!event.target.closest('button, audio, video')) row.focus(); });
+    row.addEventListener('click', event => { if (!event.target.closest('button, audio, video, .chat-photo')) row.focus(); });
     let current = message;
-    let player, url;
+    let player, url, photo;
     let released = false;
     let started = false;
     let unavailable = false;
@@ -586,14 +630,14 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       name.textContent = fileLabel(message.file);
     }
     const note = make('span', '', body);
-    if (media) note.className = 'chat-media-status';
+    if (withNote) note.className = 'chat-media-status';
     const noteText = () => {
       const { waiting, gone } = current.file;
       const percent = screen.progress.get(current.id);
       if (gone || unavailable) return t('This file is no longer available.');
       if (waiting) return percent === undefined ? t('Loading…') : t('Receiving… {percent}%', { percent });
-      if (unplayable) return t('This device can’t play this file.');
-      return media && current.from === 'me' && current.state === 'queued' && percent !== undefined ? t('Sending… {percent}%', { percent }) : '';
+      if (unplayable) return kind === 'photo' ? t('This device can’t show this photo.') : t('This device can’t play this file.');
+      return withNote && current.from === 'me' && current.state === 'queued' && percent !== undefined ? t('Sending… {percent}%', { percent }) : '';
     };
     row.showNote = () => {
       note.textContent = noteText();
@@ -606,7 +650,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       const { from, state, file: { waiting, gone } } = current;
       const mine = from === 'me';
       const retry = mine && ['expired', 'failed'].includes(state);
-      const save = !media && !mine && !waiting && !gone;
+      const save = kind === 'sticker' && !mine && !waiting && !gone;
       // Buttons are only replaced when they change, so one that has focus keeps it.
       const key = [mine, retry, save].join();
       if (actionsFor === key) return;
@@ -643,7 +687,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         player.load();
       }
       if (url) URL.revokeObjectURL(url);
-      url = undefined;
+      url = photo = undefined;
     };
     async function load() {
       let data;
@@ -653,7 +697,14 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         unavailable = true;
         return row.showNote();
       }
-      url = URL.createObjectURL(new Blob([data], { type: current.file.mime }));
+      // Only what really is a JPEG or GIF is ever shown.
+      if (kind === 'photo' && !validPhoto(data, current.file.mime)) {
+        unplayable = true;
+        return row.showNote();
+      }
+      const blob = new Blob([data], { type: current.file.mime });
+      url = URL.createObjectURL(blob);
+      if (kind === 'photo') photo = blob;
       const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 200;
       if (media) {
         player = make(current.file.kind === 'video' ? 'video' : 'audio');
@@ -676,9 +727,25 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
         note.before(player);
       } else {
         const image = make('img');
-        image.className = 'chat-sticker';
-        image.alt = t('Sticker');
+        image.className = kind === 'photo' ? 'chat-photo' : 'chat-sticker';
+        image.alt = fileLabel(current.file);
         image.src = url;
+        if (kind === 'photo') {
+          const open = () => photo && openPhotoViewer(photo, fileLabel(current.file), t);
+          image.tabIndex = 0;
+          image.setAttribute('role', 'button');
+          image.addEventListener('click', open);
+          image.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            open();
+          });
+          image.addEventListener('error', () => {
+            if (released) return;
+            unplayable = true;
+            row.showNote();
+          });
+        }
         if (follow) image.addEventListener('load', () => { log.scrollTop = log.scrollHeight; }, { once: true });
         body.append(image);
       }
