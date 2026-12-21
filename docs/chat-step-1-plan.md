@@ -92,7 +92,7 @@ Each stage can be tested alone. Chat was behind a hidden setting until stage 5. 
 Afterwards, calls with a saved contact can use the same conversation, so call chat is kept too.
 
 ### Later list (asked for by Peter, 2026-12-14; nothing designed, start each only when he asks)
-- Photos and GIFs in saved chat.
+- Done 2026-12-19: photos and GIFs, in saved chat and in call chat. See stage-7-photos-spec.md.
 - Done 2026-12-17: profile pictures. Each person chooses their own; only contacts who have added each other see it. Stored on the server unencrypted, like contact names.
 - Done 2026-12-16: contacts list further up the main page and more prominent.
 - Done 2026-12-16: one line per contact on the main page; tapping the line opens that contact's profile page.

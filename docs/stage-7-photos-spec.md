@@ -49,5 +49,8 @@ No new app version is needed: the app's file chooser already passes `image/*` to
 - The tests above pass locally, with the call, chat, messages and worker tests.
 - Peter sends a photo and a GIF each way, in a call and in saved chat, between the phones and from desktop.
 
-## Status (2026-12-18)
-Built and tested locally; not committed or deployed. Worker, call, chat, stickers, messages, files and photo tests: 121 passed, 1 timing failure ("a long chat only reads the files…") that passed when rerun alone. After the message bar got a fifth column (`style.css`, `.conversation form`), the stickers file ran again: 39 passed, 4 timed out while the PC had 61 MB free; all 4 passed on rerun. Not yet tried on Android or on phones.
+## Status (2026-12-19)
+Done. Live on Cloudflare since commit `0f6ee21` (build `7912a6f03102d562`). Peter confirmed on 2026-12-19 that photos and GIFs work in message chat, in calls and from the Android app.
+
+### Local tests before release (2026-12-18)
+Worker, call, chat, stickers, messages, files and photo tests: 121 passed, 1 timing failure ("a long chat only reads the files…") that passed when rerun alone. After the message bar got a fifth column (`style.css`, `.conversation form`), the stickers file ran again: 39 passed, 4 timed out while the PC had 61 MB free; all 4 passed on rerun.
