@@ -17,6 +17,8 @@ import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.util.Base64;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -666,10 +668,15 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void handleBack(boolean handled) {
             runOnUiThread(() -> MainActivity.this.handleBack(handled));
         }
+        // Hides the status and navigation bars during a call; a swipe from the edge shows them for a moment.
+        @JavascriptInterface public void setFullscreen(boolean on) {
+            runOnUiThread(() -> { if (!isDestroyed()) applyFullscreen(on && callActive); });
+        }
         @JavascriptInterface public void callEnded() {
             runOnUiThread(() -> {
                 callActive = false;
                 if (isDestroyed()) return;
+                applyFullscreen(false);
                 try { stopService(new Intent(MainActivity.this, CallService.class)); } catch (RuntimeException ignored) {}
                 try { setPictureInPictureParams(pipParams(false)); } catch (RuntimeException ignored) {}
                 if (routedAudio || changedAudioMode) clearAudioOutput();
@@ -731,6 +738,15 @@ public final class MainActivity extends Activity {
     }
 
     // Registered only while the page has something to close or a call. Otherwise Back does what Android normally does.
+    private void applyFullscreen(boolean on) {
+        WindowInsetsController controller = getWindow().getInsetsController();
+        if (controller == null) return;
+        if (on) {
+            controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsets.Type.systemBars());
+        } else controller.show(WindowInsets.Type.systemBars());
+    }
+
     private final OnBackInvokedCallback back = this::goBack;
     private boolean backHandled;
 

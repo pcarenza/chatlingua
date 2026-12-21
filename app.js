@@ -2524,6 +2524,7 @@ async function start({ contact, incoming } = {}) {
   let stream;
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error(t('Camera and microphone require HTTPS or localhost.'));
+  if (androidFullscreen.on) { androidFullscreen.on = false; updateFullscreen(); }
     stream = await navigator.mediaDevices.getUserMedia({ ...mediaConstraints('video'), ...mediaConstraints('audio') });
     diag('call', 'camera ready');
     refreshDevices();
@@ -3159,8 +3160,10 @@ function updateFit() {
   const big = bigVideo();
   const { videoWidth: vw, videoHeight: vh } = big;
   const box = big.parentElement.getBoundingClientRect();
-  let fill = fitOverride ? fitOverride === 'fill' : false;
-  if (!fitOverride && vw && vh && box.width && box.height) {
+  // Full screen crops to fill unless the person double-tapped for Fit.
+  const full = androidFullscreen.on || Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  let fill = fitOverride ? fitOverride === 'fill' : full;
+  if (!fitOverride && !full && vw && vh && box.width && box.height) {
     const ratio = (vw / vh) / (box.width / box.height);
     fill = Math.max(ratio, 1 / ratio) < 1.25;
   }
@@ -3170,10 +3173,12 @@ function updateFit() {
 
 const fullscreenRoot = document.documentElement;
 const requestFullscreen = fullscreenRoot.requestFullscreen || fullscreenRoot.webkitRequestFullscreen;
-ui.fullscreen.hidden = !requestFullscreen || Boolean(android);
+// The Android app has no page full screen; it hides the phone's status and navigation bars instead (newer app versions only).
+const androidFullscreen = { supported: typeof android?.setFullscreen === 'function', on: false };
+ui.fullscreen.hidden = android ? !androidFullscreen.supported : !requestFullscreen;
 ui.fullscreen.querySelector('.icon').innerHTML = expandIcon;
 function updateFullscreen() {
-  const on = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  const on = androidFullscreen.on || Boolean(document.fullscreenElement || document.webkitFullscreenElement);
   ui['fullscreen-label'].textContent = t(on ? 'Exit full screen' : 'Full screen');
   ui.fullscreen.querySelector('.icon').innerHTML = on ? collapseIcon : expandIcon;
 }
@@ -3217,8 +3222,15 @@ if (globalThis.ResizeObserver) {
   new ResizeObserver(() => root.setProperty('--chat-h', ui['chat-panel'].offsetHeight + 'px')).observe(ui['chat-panel']);
 }
 // Mirror the self view only for front-facing (or unknown, i.e. webcam) cameras; the outgoing stream is never mirrored.
+  fitOverride = undefined;
+  updateFit();
 const backCamera = /back|rear|environment/i;
 function updateMirror() {
+  if (androidFullscreen.supported) {
+    androidFullscreen.on = !androidFullscreen.on;
+    android.setFullscreen(androidFullscreen.on);
+    return updateFullscreen();
+  }
   const track = call?.camera;
   const facing = track?.getSettings?.().facingMode;
   ui.local.classList.toggle('mirror', facing ? facing === 'user' : !backCamera.test(track?.label || ''));
