@@ -146,10 +146,10 @@ select { display: block; width: 100%; margin-top: .35rem; background: #111c1e; c
 #remote { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 /* When swapped into the small window, the remote video must receive touch drags too. */
 .stage #remote.pip { touch-action: none; }
-.remote-badges { position: absolute; top: .75rem; right: .75rem; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; gap: .4rem; pointer-events: none; }
+.remote-badges { position: absolute; left: 0; top: 0; transform: translate(-100%, -100%); z-index: 2; display: flex; gap: .25rem; pointer-events: none; }
 .remote-badges[hidden], .remote-badge[hidden] { display: none; }
-.remote-badge { display: inline-flex; align-items: center; gap: .35rem; padding: .3rem .6rem; border-radius: 999px; background: rgb(10 18 20 / .72); border: 1px solid rgb(255 255 255 / .18); color: #fff; font-size: .82rem; font-weight: 600; }
-.remote-badge svg { width: 1rem; height: 1rem; }
+.remote-badge { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: rgb(10 18 20 / .7); color: #fff; }
+.remote-badge svg { width: .95rem; height: .95rem; }
 #badge-muted { color: #ffb4a8; }
 .stage video.fill { object-fit: cover; }
 .chat-previews { position: absolute; left: 1rem; bottom: calc(var(--controls-h, 5.5rem) + var(--overlay-h, 0px) + 1rem); z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: .4rem; max-width: min(70%, 420px); pointer-events: none; }

@@ -30,9 +30,11 @@ ui.mic.querySelector('.icon').innerHTML = icon('<rect x="9" y="2" width="6" heig
 ui.captions.querySelector('.icon').innerHTML = icon('<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9H8a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2m8-6h-2a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2"/>');
 ui['chat-toggle'].querySelector('.icon').innerHTML = icon('<path d="M21 11a8 8 0 0 1-8 8H9l-5 3v-5a8 8 0 0 1-2-6 8 8 0 0 1 8-8h3a8 8 0 0 1 8 8Z"/><path d="M7 9h9m-9 4h6"/>');
 get('badge-muted').innerHTML = icon('<path d="M9 9v3a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.7-1.3"/><path d="M19 11v1a7 7 0 0 1-.9 3.4M5 11v1a7 7 0 0 0 11.3 5.5M12 19v3m-3 0h6M3 3l18 18"/>') + '<span></span>';
-get('badge-captions').innerHTML = icon('<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9H8a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2m8-6h-2a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2"/>') + '<span></span>';
-get('badge-muted').lastChild.textContent = t('Mic muted');
-get('badge-captions').lastChild.textContent = t('Captions on');
+get('badge-captions').innerHTML = icon('<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9H8a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2m8-6h-2a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2"/>');
+for (const [id, label] of [['badge-muted', t('Mic muted')], ['badge-captions', t('Captions on')]]) {
+  get(id).setAttribute('aria-label', label);
+  get(id).title = label;
+}
 const expandIcon = icon('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>');
 const collapseIcon = icon('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>');
 ui.settings.querySelector('.icon').innerHTML = icon('<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1m0-14.2L17 7M7 17l-2.1 2.1"/>');
@@ -1058,6 +1060,35 @@ function showRemoteBadges(session) {
   get('badge-muted').hidden = !muted;
   get('badge-captions').hidden = !captions;
   get('remote-badges').hidden = !muted && !captions;
+  placeRemoteBadges();
+}
+
+// Keep the partner's badges in the lower right of the partner's video, whether it fills the stage or sits in the small window.
+function placeRemoteBadges() {
+  const badges = get('remote-badges');
+  if (badges.hidden) return;
+  const stage = badges.parentElement.getBoundingClientRect();
+  if (!stage.width) return;
+  let right, bottom;
+  if (ui.remote.classList.contains('pip')) {
+    const box = ui.remote.getBoundingClientRect();
+    // Leave room for the resize handle when it sits in that corner.
+    const handle = !ui['pip-handle'].hidden && ui['pip-handle'].dataset.corner === 'br' ? 26 : 0;
+    right = box.right - 5 - handle;
+    bottom = box.bottom - 5;
+  } else {
+    right = stage.right - 10;
+    bottom = stage.bottom - 10;
+    const controls = document.querySelector('.controls').getBoundingClientRect();
+    if (controls.height && controls.top < bottom && controls.bottom > stage.top) bottom = controls.top - 6;
+    // Stay clear of your own small window if it is parked in the lower right.
+    if (!ui.self.hidden) {
+      const self = ui.self.getBoundingClientRect();
+      if (self.right > right - 40 && self.bottom > bottom - 40 && self.top < bottom) bottom = self.top - 6;
+    }
+  }
+  badges.style.left = (right - stage.left) + 'px';
+  badges.style.top = (bottom - stage.top) + 'px';
 }
 
 function showRemote(session) {
@@ -3450,6 +3481,7 @@ function placePip(x, y, width, corner) {
   handle.dataset.corner = facing;
   handle.style.left = (facing[1] === 'l' ? x : x + width - 44) + 'px';
   handle.style.top = (facing[0] === 't' ? y : y + width * 3 / 4 - 44) + 'px';
+  placeRemoteBadges();
 }
 
 function layoutPip() {
@@ -3481,8 +3513,10 @@ function setSwapped(value) {
   }
   updateFit();
   layoutPip();
+  placeRemoteBadges();
 }
 setSwapped(false);
+addEventListener('resize', placeRemoteBadges);
 
 function swapVideos() {
   if (!call || ui.self.hidden) return;
