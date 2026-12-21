@@ -1,6 +1,6 @@
 // Outgoing camera effects: a raw camera track is drawn through a WebGL (or Canvas 2D) filter into a canvas
 // whose captured track replaces the camera track in the call. The caller owns (and stops) the raw track.
-import { MAX_WARP_SLOTS, createFaceTracker, defaultEmoji, drawFaceOverlay, faceDelegate, faceEffectKind, loadFaceModel, warpSlots } from './face-effects.js';
+import { MAX_WARP_SLOTS, createFaceTracker, defaultEmoji, drawFaceOverlay, faceDelegate, faceEffectKind, loadFaceModel, useCpuFaceModel, warpSlots } from './face-effects.js';
 
 export const FILTERS = [
   { id: 'none', label: 'None' },
@@ -177,7 +177,7 @@ vec3 effect(vec2 uv, vec3 o) {
 };
 
 // Canvas 2D fallback using CSS filters; effects without an entry are passed through unchanged.
-const cssFilters = {
+export const cssFilters = {
   beauty: 'blur(1px) brightness(1.05) saturate(1.05)',
   glow: 'blur(5px) brightness(1.15) saturate(1.1)',
   warm: 'sepia(0.3) saturate(1.2) brightness(1.03)',
@@ -188,7 +188,31 @@ const cssFilters = {
   vintage: 'sepia(0.7) contrast(0.88) brightness(1.06)',
 };
 
-export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = {}) {
+// On a Pixel 9a with Android 17 (WebView 161, Dec 2026) the app's WebView lost its WebGL context within a second of every
+// effects start, freezing the camera and then crashing the app (the WebView's GPU runs inside the app). The graphics test
+// (gpu-probe.js) showed WebGL drawing itself is fine there, but not inside the usual output: a canvas recorded with
+// captureStream and redrawn from video frame callbacks. So the Android app uses a 'generator' output instead: a plain
+// timer loop, each finished frame read back to the CPU and written to a MediaStreamTrackGenerator. Browsers keep the
+// captureStream output. Set once this page loses a WebGL context; after that, every pipeline draws with canvas 2D.
+const androidApp = Boolean(globalThis.ChatLinguaAndroid);
+const generatorSupported = typeof globalThis.MediaStreamTrackGenerator === 'function' && typeof globalThis.VideoFrame === 'function';
+// A developer switch in Settings (Android app only) brings back the old captureStream output for testing; it applies on reload.
+export const gpuEffectsKey = 'chatlingua-gpu-effects';
+let legacyOutput = false;
+try { legacyOutput = localStorage.getItem(gpuEffectsKey) === 'on'; } catch {}
+const androidGenerator = androidApp && !legacyOutput && generatorSupported;
+let glBroken = androidApp && !legacyOutput && !generatorSupported;
+
+// Whether an effect can be drawn without WebGL is decided up front only in the Android app; elsewhere all are offered.
+export const gpuEffectsOffered = !glBroken;
+
+// Graphics test variants (gpu-probe.js): plain draws the camera with a one-line shader, noWarp leaves out the face-warp
+// loop, noCopy skips copying the WebGL canvas into the 2D canvas that becomes the video.
+const plainFragment = 'precision mediump float; varying vec2 vUv; uniform sampler2D uTex; void main() { gl_FragColor = texture2D(uTex, vUv); }';
+const headerNoWarp = header.replace(/vec2 warp\(vec2 p\) \{[\s\S]*?\n\}\n/, 'vec2 warp(vec2 p) { return p; }\n');
+
+// forceGL (graphics test only) tries WebGL even where it is normally off; a loss then still falls back to canvas 2D.
+export function createFilterPipeline({ onLog = () => {}, onEvent = () => {}, forceGL = false, debug = {} } = {}) {
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
@@ -202,20 +226,25 @@ export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = 
   const out = document.createElement('canvas');
   canvas.width = out.width = 640;
   canvas.height = out.height = 360;
-  const ctx2d = out.getContext('2d', { alpha: false });
-  let gl = ctx2d ? (canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true })
+  // debug.output ('capture' or 'generator') lets the graphics test pick the output; otherwise the platform decides.
+  const generator = debug.output ? debug.output === 'generator' : androidGenerator;
+  // The generator output reads the 2D canvas back every frame, so keep that canvas on the CPU.
+  const ctx2d = out.getContext('2d', generator ? { alpha: false, willReadFrequently: true } : { alpha: false });
+  let gl = ctx2d && (forceGL || !glBroken) ? (canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true })
     || canvas.getContext('webgl', { alpha: false, antialias: false, preserveDrawingBuffer: true })) : null;
+  if (gl?.isContextLost()) gl = null;
   if (!ctx2d) {
     video.remove();
     throw new Error('Canvas rendering is unavailable');
   }
   onLog(gl ? (typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext ? 'webgl2' : 'webgl') : 'canvas2d');
 
-  let filter = 'none', intensity = 1, stopped = false, lost = false;
+  let filter = 'none', intensity = 1, stopped = false;
   let faceEffect = 'none', faceEmoji = defaultEmoji, faceToken = 0, tracker = null;
   const warpData = new Float32Array(MAX_WARP_SLOTS * 4), warpTypes = new Float32Array(MAX_WARP_SLOTS);
   let programs = new Map(), quad = null, texture = null;
   let lastTime = -1, lastDraw = 0, lastDims = '';
+  let bitmapBusy = false, pixels = null;
   let loopHandle = 0, loopKind = '', interval = 0;
   const start = performance.now();
 
@@ -237,7 +266,7 @@ export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = 
     const body = effects[id];
     const prog = gl.createProgram();
     const vs = compile(gl.VERTEX_SHADER, vertexSource);
-    const fs = compile(gl.FRAGMENT_SHADER, header + body + footer);
+    const fs = compile(gl.FRAGMENT_SHADER, debug.plain ? plainFragment : (debug.noWarp ? headerNoWarp : header) + body + footer);
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
     gl.bindAttribLocation(prog, 0, 'aPos');
@@ -281,9 +310,19 @@ export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = 
   }
   if (gl) {
     initGL();
-    canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); lost = true; onLog('context-lost'); });
-    canvas.addEventListener('webglcontextrestored', () => {
-      try { initGL(); lost = false; onLog('context-restored'); } catch (error) { onLog('context-error ' + error.message); }
+    // stop() releases the context on purpose; only a loss while running means the GPU path is unreliable here.
+    canvas.addEventListener('webglcontextlost', () => {
+      if (stopped) return;
+      // The graphics test forces WebGL on purpose; its losses must not switch the app's own effects to canvas 2D.
+      if (!forceGL) glBroken = true;
+      gl = null;
+      lastTime = -1;
+      lastDraw = 0;
+      onLog('context-lost fallback canvas2d');
+      onEvent('video-filter-fallback', 'canvas2d');
+      // The GPU face model is the likeliest cause; reload it on the CPU so face overlays keep working.
+      useCpuFaceModel();
+      if (faceEffect !== 'none') loadFaceModel().then(() => onEvent('face-effect', 'detector cpu'), error => onEvent('face-effect-error', 'cpu ' + error.message));
     });
   }
 
@@ -321,7 +360,26 @@ export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = 
       gl.uniform1fv(entry.warpType, warpTypes);
     }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (generator || debug.noCopy || debug.copy === 'direct') return;
     ctx2d.globalAlpha = 1;
+    if (debug.copy === 'bitmap') {
+      // Snapshot the WebGL canvas, then draw the snapshot.
+      if (bitmapBusy) return;
+      bitmapBusy = true;
+      createImageBitmap(canvas).then(bitmap => {
+        if (!stopped) ctx2d.drawImage(bitmap, 0, 0, out.width, out.height);
+        bitmap.close();
+      }, () => {}).finally(() => { bitmapBusy = false; });
+      return;
+    }
+    if (debug.copy === 'readpixels') {
+      // Read the pixels back to the CPU and paste them (upside down; only the test sees it).
+      const { width, height } = canvas;
+      if (!pixels || pixels.width !== width || pixels.height !== height) pixels = new ImageData(width, height);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(pixels.data.buffer));
+      ctx2d.putImageData(pixels, 0, 0);
+      return;
+    }
     ctx2d.drawImage(canvas, 0, 0, out.width, out.height);
   }
 
@@ -339,9 +397,35 @@ export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = 
     }
   }
 
+  // ---- Generator output: the finished picture as VideoFrames, with no recorded canvas ----
+  let rows = null, frameData = null, writer = null, writing = false, emitted = 0, writeErrors = 0;
+  // Reads the WebGL picture back (bottom row first) into frameData, top row first; onto the 2D canvas when asked.
+  function readBack(toCanvas) {
+    const { width, height } = canvas;
+    const size = width * height * 4;
+    if (!rows || rows.length !== size) { rows = new Uint8Array(size); frameData = new Uint8ClampedArray(size); }
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, rows);
+    const stride = width * 4;
+    for (let y = 0; y < height; y++) frameData.set(rows.subarray((height - 1 - y) * stride, (height - y) * stride), y * stride);
+    if (toCanvas) ctx2d.putImageData(new ImageData(frameData, width, height), 0, 0);
+  }
+  // Sends the current picture: straight from the read-back pixels, or from the 2D canvas (2D drawing or overlays).
+  function emit(fromReadBack) {
+    if (!writer || writing) return;
+    const { width, height } = out;
+    const data = fromReadBack ? frameData : ctx2d.getImageData(0, 0, width, height).data;
+    let frame;
+    try { frame = new VideoFrame(data, { format: 'RGBA', codedWidth: width, codedHeight: height, timestamp: Math.round(performance.now() * 1000) }); }
+    catch (error) { if (failures++ === 0) onLog('frame-error ' + error.message); return; }
+    writing = true;
+    emitted++;
+    writer.write(frame).catch(error => { frame.close(); if (writeErrors++ === 0) onLog('write-error ' + String(error?.message || error).slice(0, 60)); })
+      .finally(() => { writing = false; });
+  }
+
   let failures = 0, overlayErrors = 0;
   function draw(timed) {
-    if (stopped || lost || video.readyState < 2 || !video.videoWidth) return;
+    if (stopped || video.readyState < 2 || !video.videoWidth) return;
     // The primary loops only draw new video frames; the timer only draws when they have stalled.
     const now = performance.now();
     if (timed) { if (now - lastDraw < 80) return; }
@@ -355,11 +439,16 @@ export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = 
         tracker.update(video, now);
         faces = tracker.faces(now);
       }
+      const drewGL = Boolean(gl);
       if (gl) drawGL(faces); else draw2D();
-      if (faces.length && faceEffectKind(faceEffect) === 'overlay') {
+      const overlay = faces.length && faceEffectKind(faceEffect) === 'overlay';
+      // The generator output keeps the WebGL picture off the 2D canvas unless an overlay has to go on top of it.
+      if (generator && drewGL) readBack(overlay);
+      if (overlay) {
         try { drawFaceOverlay(ctx2d, faceEffect, faces, out.width, out.height, faceEmoji); }
         catch (error) { if (overlayErrors++ === 0) onEvent('face-effect-error', 'draw ' + String(error.message).slice(0, 60)); }
       }
+      if (generator) emit(drewGL && !overlay);
       failures = 0;
     } catch (error) {
       if (failures++ === 0) onLog('draw-error ' + error.message);
@@ -377,10 +466,22 @@ export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = 
       loopHandle = requestAnimationFrame(() => { draw(false); schedule(); });
     }
   }
-  schedule();
-  interval = setInterval(() => draw(true), 33);
+  // The generator output draws from a plain timer only (video frame callbacks were part of what failed on the Pixel 9a).
+  if (generator) interval = setInterval(() => draw(false), 33);
+  else {
+    schedule();
+    interval = setInterval(() => draw(true), 33);
+  }
 
-  const track = out.captureStream(30).getVideoTracks()[0];
+  // Graphics test 'direct': the WebGL canvas itself is the video, with no copy into the 2D canvas.
+  let track;
+  if (generator) {
+    track = new MediaStreamTrackGenerator({ kind: 'video' });
+    writer = track.writable.getWriter();
+    onLog('output generator');
+    // For diagnostics: how many frames the output produced in its first 3 seconds, and from which drawing path.
+    setTimeout(() => { if (!stopped) onLog(`generator frames=${emitted} video=${video.readyState}/${video.videoWidth}x${video.videoHeight} gl=${Boolean(gl)} filter=${filter}`); }, 3000);
+  } else track = (debug.copy === 'direct' && gl ? canvas : out).captureStream(30).getVideoTracks()[0];
 
   return {
     track,
@@ -391,11 +492,11 @@ export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = 
       video.srcObject = new MediaStream([raw]);
       video.play().catch(() => {});
       // A source swapped while the old frame callback is pending keeps the loop alive; restart it if it stalled.
-      if (loopKind === 'rvfc' && video.cancelVideoFrameCallback) { video.cancelVideoFrameCallback(loopHandle); schedule(); }
+      if (!generator && loopKind === 'rvfc' && video.cancelVideoFrameCallback) { video.cancelVideoFrameCallback(loopHandle); schedule(); }
     },
     setFilter(id) {
       filter = Object.hasOwn(effects, id) ? id : 'none';
-      if (gl && !lost && effects[filter]) {
+      if (gl && effects[filter]) {
         try { program(filter); } catch (error) { onLog('shader-error ' + filter + ' ' + error.message); filter = 'none'; }
       }
       lastTime = -1;
@@ -432,7 +533,7 @@ export function createFilterPipeline({ onLog = () => {}, onEvent = () => {} } = 
       lastDraw = 0;
     },
     get faceEffect() { return faceEffect; },
-    get mode() { return gl ? 'webgl' : 'canvas2d'; },
+    get mode() { return (gl ? 'webgl' : 'canvas2d') + (generator ? ' generator' : ''); },
     stop() {
       if (stopped) return;
       stopped = true;

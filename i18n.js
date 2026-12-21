@@ -281,6 +281,12 @@ Share invite link|Compartir enlace de invitación|Partager le lien d’invitatio
 Copy invite link|Copiar enlace de invitación|Copier le lien d’invitation|Copiar link de convite
 Camera is off|La cámara está apagada|La caméra est désactivée|A câmera está desligada
 Mic muted|Micrófono silenciado|Micro coupé|Microfone mudo
+Run graphics test|Ejecutar prueba de gráficos|Lancer le test graphique|Executar teste gráfico
+Run the graphics test outside a call.|Ejecuta la prueba de gráficos fuera de una llamada.|Lancez le test graphique hors d’un appel.|Execute o teste gráfico fora de uma chamada.
+Done. Send diagnostics to share the result.|Listo. Envía el diagnóstico para compartir el resultado.|Terminé. Envoyez le diagnostic pour partager le résultat.|Pronto. Envie o diagnóstico para compartilhar o resultado.
+Developer: old effects drawing (may freeze or crash)|Desarrollador: dibujo de efectos antiguo (puede congelarse o cerrarse)|Développeur : ancien rendu des effets (peut figer ou planter)|Desenvolvedor: desenho antigo dos efeitos (pode travar ou fechar)
+Applies after this call, when ChatLingua reopens.|Se aplica después de esta llamada, al volver a abrir ChatLingua.|S’applique après cet appel, à la réouverture de ChatLingua.|Vale depois desta chamada, quando o ChatLingua abrir de novo.
+Some effects aren’t available on this device.|Algunos efectos no están disponibles en este dispositivo.|Certains effets ne sont pas disponibles sur cet appareil.|Alguns efeitos não estão disponíveis neste dispositivo.
 Captions on|Subtítulos activados|Sous-titres activés|Legendas ativadas
 Your call partner can still talk.|Tu interlocutor puede seguir hablando.|Votre interlocuteur peut toujours parler.|A outra pessoa ainda pode falar.
 Guest|Invitado|Invité|Convidado

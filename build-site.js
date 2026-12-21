@@ -18,6 +18,7 @@ const files = [
   ['/stickers.js', 'stickers.js', 'text/javascript'],
   ['/media.js', 'media.js', 'text/javascript'],
   ['/photos.js', 'photos.js', 'text/javascript'],
+  ['/gpu-probe.js', 'gpu-probe.js', 'text/javascript'],
   ['/translation.js', 'translation.js', 'text/javascript'],
   ['/sw.js', 'sw.js', 'text/javascript'],
   ['/vendor/qrcode.js', 'vendor/qrcode.js', 'text/javascript'],

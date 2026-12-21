@@ -6,8 +6,43 @@ import { localizeInterface } from './i18n.js';
 import { mediaFormat, mediaLabel, mediaTypes } from './media.js';
 import { openPhotoViewer, photoLabel, photoMaxBytes, photoTypes, preparePhoto, validPhoto } from './photos.js';
 import { createRinger } from './ringer.js';
-import { FILTERS, createFilterPipeline, defaultIntensity } from './video-filters.js';
-import { EMOJIS, FACE_EFFECTS, defaultEmoji, faceModelLoaded, loadFaceModel } from './face-effects.js';
+import { FILTERS as ALL_FILTERS, createFilterPipeline, cssFilters, defaultIntensity, gpuEffectsKey, gpuEffectsOffered } from './video-filters.js';
+import { EMOJIS, FACE_EFFECTS as ALL_FACE_EFFECTS, defaultEmoji, faceModelLoaded, loadFaceModel } from './face-effects.js';
+// The Android app draws effects without the GPU, so it only offers colour filters with a canvas version and overlay faces.
+const FILTERS = gpuEffectsOffered ? ALL_FILTERS : ALL_FILTERS.filter(item => item.id === 'none' || Object.hasOwn(cssFilters, item.id));
+const FACE_EFFECTS = gpuEffectsOffered ? ALL_FACE_EFFECTS : ALL_FACE_EFFECTS.filter(item => item.kind === 'overlay');
+if (globalThis.ChatLinguaAndroid) {
+  const box = document.getElementById('gpu-effects');
+  document.getElementById('gpu-effects-setting').hidden = false;
+  try { box.checked = localStorage.getItem(gpuEffectsKey) === 'on'; } catch {}
+  box.addEventListener('change', () => {
+    try { localStorage.setItem(gpuEffectsKey, box.checked ? 'on' : 'off'); } catch {}
+    // The effect lists and drawing mode are chosen at load, so reload now unless a call would be cut off.
+    if (!call) return location.reload();
+    document.getElementById('gpu-effects-status').textContent = t('Applies after this call, when ChatLingua reopens.');
+  });
+  // Graphics test (gpu-probe.js): finds which step of the effects drawing fails on this phone.
+  const testButton = document.getElementById('gpu-test');
+  const testStatus = document.getElementById('gpu-effects-status');
+  testButton.hidden = false;
+  testButton.addEventListener('click', async () => {
+    if (call) { testStatus.textContent = t('Run the graphics test outside a call.'); return; }
+    testButton.disabled = true;
+    const lines = [];
+    try {
+      const { runGpuTest } = await import('./gpu-probe.js');
+      await runGpuTest({ onStep(name, result) {
+        diag('gpu-test', name + ' ' + result);
+        lines.push(name + ': ' + result);
+        testStatus.textContent = lines.join(' · ');
+      } });
+      testStatus.textContent = lines.join(' · ') + ' — ' + t('Done. Send diagnostics to share the result.');
+    } catch (error) {
+      testStatus.textContent = String(error?.message || error);
+    }
+    testButton.disabled = false;
+  });
+}
 
 const { locale: interfaceLocale, t } = localizeInterface();
 
@@ -81,6 +116,11 @@ function diag(event, detail = '') {
   diagLog.push(`${new Date().toISOString().slice(11, 23)} ${event}${detail === '' ? '' : ' ' + detail}`);
   if (diagLog.length > 500) diagLog.shift();
 }
+// The last graphics test (gpu-probe.js keeps it in localStorage). A step still marked running means the app died in it.
+function gpuTestResult() {
+  try { return JSON.parse(localStorage.getItem('chatlingua-gpu-test') || 'null'); } catch { return null; }
+}
+if (gpuTestResult()?.running) diag('gpu-test-crashed', gpuTestResult().running);
 let inviteId = invited;
 let overlayTimer;
 let incomingCall;
@@ -2484,6 +2524,7 @@ function leave(message, state = 'idle') {
   showRemoteBadges();
   setSwapped(false);
   android?.callEnded?.();
+  if (androidFullscreen.on) { androidFullscreen.on = false; updateFullscreen(); }
   document.body.classList.remove('android-pip');
   ui.speaker.setAttribute('aria-pressed', 'true');
   ui.self.hidden = true;
@@ -2524,7 +2565,6 @@ async function start({ contact, incoming } = {}) {
   let stream;
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error(t('Camera and microphone require HTTPS or localhost.'));
-  if (androidFullscreen.on) { androidFullscreen.on = false; updateFullscreen(); }
     stream = await navigator.mediaDevices.getUserMedia({ ...mediaConstraints('video'), ...mediaConstraints('audio') });
     diag('call', 'camera ready');
     refreshDevices();
@@ -2984,6 +3024,7 @@ async function uploadDiagnostics() {
     speak: get('speak-captions').checked,
     version: versionText(buildVersion, appVersion), partnerVersion: call?.remoteVersion || '',
     log: diagLog,
+    gpuTest: gpuTestResult(),
   };
   const response = await fetch('/api/diagnostics', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) });
   if (!response.ok) throw new Error();
@@ -3181,8 +3222,15 @@ function updateFullscreen() {
   const on = androidFullscreen.on || Boolean(document.fullscreenElement || document.webkitFullscreenElement);
   ui['fullscreen-label'].textContent = t(on ? 'Exit full screen' : 'Full screen');
   ui.fullscreen.querySelector('.icon').innerHTML = on ? collapseIcon : expandIcon;
+  fitOverride = undefined;
+  updateFit();
 }
 ui.fullscreen.addEventListener('click', () => {
+  if (androidFullscreen.supported) {
+    androidFullscreen.on = !androidFullscreen.on;
+    android.setFullscreen(androidFullscreen.on);
+    return updateFullscreen();
+  }
   if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
   else Promise.resolve(requestFullscreen.call(fullscreenRoot)).catch(() => {});
 });
@@ -3222,15 +3270,8 @@ if (globalThis.ResizeObserver) {
   new ResizeObserver(() => root.setProperty('--chat-h', ui['chat-panel'].offsetHeight + 'px')).observe(ui['chat-panel']);
 }
 // Mirror the self view only for front-facing (or unknown, i.e. webcam) cameras; the outgoing stream is never mirrored.
-  fitOverride = undefined;
-  updateFit();
 const backCamera = /back|rear|environment/i;
 function updateMirror() {
-  if (androidFullscreen.supported) {
-    androidFullscreen.on = !androidFullscreen.on;
-    android.setFullscreen(androidFullscreen.on);
-    return updateFullscreen();
-  }
   const track = call?.camera;
   const facing = track?.getSettings?.().facingMode;
   ui.local.classList.toggle('mirror', facing ? facing === 'user' : !backCamera.test(track?.label || ''));
@@ -3276,7 +3317,10 @@ const wantsPipeline = () => filterPref.id !== 'none' || facePref.id !== 'none';
 let faceBusy = false, faceRequest = 0;
 
 function makePipeline(raw) {
-  const pipeline = createFilterPipeline({ onLog: detail => diag('video-filter-mode', detail), onEvent: diag });
+  const pipeline = createFilterPipeline({ onLog: detail => diag('video-filter-mode', detail), onEvent: (type, detail) => {
+    diag(type, detail);
+    if (type === 'video-filter-fallback') toast(t('Some effects aren’t available on this device.'));
+  } });
   try {
     pipeline.setSource(raw);
     pipeline.setFilter(filterPref.id);

@@ -50,7 +50,21 @@ const MOUTH_OPEN = 0.1;
 
 let landmarker = null, loadPromise = null, loadedDelegate = '', lastTimestamp = 0;
 
+// The Android app's WebView lost its graphics within a second of every GPU face model start (Pixel 9a, Android 17,
+// Dec 2026), freezing the camera and then crashing the app, so the app always uses the CPU model. Elsewhere the
+// model moves to the CPU once a page has lost a WebGL context (see useCpuFaceModel).
+let cpuOnly = Boolean(globalThis.ChatLinguaAndroid);
+
 export const faceModelLoaded = () => Boolean(landmarker);
+
+export function useCpuFaceModel() {
+  if (cpuOnly) return;
+  cpuOnly = true;
+  if (loadedDelegate !== 'gpu') return;
+  try { landmarker?.close(); } catch {}
+  landmarker = null;
+  loadedDelegate = '';
+}
 export const faceDelegate = () => loadedDelegate;
 
 async function create(vision, fileset, delegate) {
@@ -80,6 +94,7 @@ async function doLoad(forceCpu) {
 
 // Resolves once the model is ready (shared by every pipeline); rejects with a short error and may be retried.
 export function loadFaceModel(forceCpu = false) {
+  forceCpu ||= cpuOnly;
   if (landmarker && (!forceCpu || loadedDelegate === 'cpu')) return Promise.resolve(landmarker);
   if (!loadPromise) {
     let timer;
