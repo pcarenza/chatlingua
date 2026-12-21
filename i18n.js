@@ -280,6 +280,8 @@ Join call|Unirse a la llamada|Rejoindre l’appel|Entrar na chamada
 Share invite link|Compartir enlace de invitación|Partager le lien d’invitation|Compartilhar link de convite
 Copy invite link|Copiar enlace de invitación|Copier le lien d’invitation|Copiar link de convite
 Camera is off|La cámara está apagada|La caméra est désactivée|A câmera está desligada
+Mic muted|Micrófono silenciado|Micro coupé|Microfone mudo
+Captions on|Subtítulos activados|Sous-titres activés|Legendas ativadas
 Your call partner can still talk.|Tu interlocutor puede seguir hablando.|Votre interlocuteur peut toujours parler.|A outra pessoa ainda pode falar.
 Guest|Invitado|Invité|Convidado
 Host|Anfitrión|Hôte|Anfitrião

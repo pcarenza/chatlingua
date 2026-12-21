@@ -29,6 +29,10 @@ ui.speaker.querySelector('.icon').innerHTML = icon('<path d="M11 5 6 9H2v6h4l5 4
 ui.mic.querySelector('.icon').innerHTML = icon('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/>');
 ui.captions.querySelector('.icon').innerHTML = icon('<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9H8a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2m8-6h-2a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2"/>');
 ui['chat-toggle'].querySelector('.icon').innerHTML = icon('<path d="M21 11a8 8 0 0 1-8 8H9l-5 3v-5a8 8 0 0 1-2-6 8 8 0 0 1 8-8h3a8 8 0 0 1 8 8Z"/><path d="M7 9h9m-9 4h6"/>');
+get('badge-muted').innerHTML = icon('<path d="M9 9v3a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.7-1.3"/><path d="M19 11v1a7 7 0 0 1-.9 3.4M5 11v1a7 7 0 0 0 11.3 5.5M12 19v3m-3 0h6M3 3l18 18"/>') + '<span></span>';
+get('badge-captions').innerHTML = icon('<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9H8a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2m8-6h-2a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2"/>') + '<span></span>';
+get('badge-muted').lastChild.textContent = t('Mic muted');
+get('badge-captions').lastChild.textContent = t('Captions on');
 const expandIcon = icon('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>');
 const collapseIcon = icon('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>');
 ui.settings.querySelector('.icon').innerHTML = icon('<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1m0-14.2L17 7M7 17l-2.1 2.1"/>');
@@ -1035,7 +1039,29 @@ function signal(session, type, payload) {
   return pending;
 }
 
+function mediaState(session) {
+  return {
+    camera: session.stream.getVideoTracks()[0]?.enabled !== false,
+    mic: session.stream.getAudioTracks()[0]?.enabled !== false,
+    captions: captionSession?.call === session,
+  };
+}
+
+function sendMediaState(session) {
+  if (session?.paired && call === session) signal(session, 'media', mediaState(session)).catch(() => {});
+}
+
+function showRemoteBadges(session) {
+  const live = session && call === session && session.peer.connectionState === 'connected';
+  const muted = Boolean(live && session.remoteMic === false);
+  const captions = Boolean(live && session.remoteCaptions);
+  get('badge-muted').hidden = !muted;
+  get('badge-captions').hidden = !captions;
+  get('remote-badges').hidden = !muted && !captions;
+}
+
 function showRemote(session) {
+  showRemoteBadges(session);
   const live = session.peer.connectionState === 'connected';
   ui.placeholder.hidden = live && session.remoteCamera;
   if (!ui.placeholder.hidden) setSwapped(false);
@@ -2313,6 +2339,9 @@ async function applySignal(session, { type, payload }) {
   }
   if (type === 'media') {
     session.remoteCamera = payload?.camera !== false;
+    // Older apps send only the camera; treat a missing mic or captions field as unmuted and captions off.
+    session.remoteMic = payload?.mic !== false;
+    session.remoteCaptions = payload?.captions === true;
     showRemote(session);
   }
 }
@@ -2365,7 +2394,7 @@ async function poll(session) {
         await session.peer.setLocalDescription(await session.peer.createOffer());
         await signal(session, 'offer', () => description(session.peer));
       }
-      signal(session, 'media', { camera: session.stream.getVideoTracks()[0].enabled }).catch(() => {});
+      signal(session, 'media', mediaState(session)).catch(() => {});
     }
     for (const message of result.messages) {
       if (call !== session) return;
@@ -2421,6 +2450,7 @@ function leave(message, state = 'idle') {
   request('/' + session.id + '/leave', { token: session.token, method: 'POST', keepalive: true }).catch(() => {});
   ui.local.srcObject = ui.remote.srcObject = null;
   ui.remote.muted = false;
+  showRemoteBadges();
   setSwapped(false);
   android?.callEnded?.();
   document.body.classList.remove('android-pip');
@@ -2578,6 +2608,7 @@ function stopCaptions(message = t('Turn on captions during the call.')) {
   for (const select of [ui.spoken, ui.source, ui.target]) select.disabled = false;
   ui.captions.setAttribute('aria-pressed', 'false');
   ui.overlay.hidden = true;
+  sendMediaState(current?.call);
   clearTimeout(overlayTimer);
   captionStatus(message);
 }
@@ -2808,6 +2839,7 @@ async function toggleCaptions() {
   diag('captions-on', `spoken=${current.spoken} source=${current.source} target=${current.target} android=${Boolean(android)} speak=${get('speak-captions').checked} channel=${call.channel?.readyState}`);
   for (const select of [ui.spoken, ui.source, ui.target]) select.disabled = true;
   ui.captions.setAttribute('aria-pressed', 'true');
+  sendMediaState(call);
   const sourceLanguage = current.source.split('-')[0];
   const targetLanguage = current.target.split('-')[0];
   try {
@@ -3587,7 +3619,7 @@ for (const [button, kind] of [[ui.mic, 'audio'], [ui.camera, 'video']]) {
     track.enabled = !track.enabled;
     if (kind === 'video' && session.camera) session.camera.enabled = track.enabled;
     button.setAttribute('aria-pressed', String(track.enabled));
-    if (kind === 'video' && session.paired) signal(session, 'media', { camera: track.enabled }).catch(() => {});
+    sendMediaState(session);
     if (kind === 'audio' && captionSession?.recognition) {
       if (track.enabled) listen(captionSession);
       else captionSession.recognition.abort();
