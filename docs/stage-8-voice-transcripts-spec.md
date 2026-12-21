@@ -43,6 +43,9 @@ Older versions reject a voice message that has any extra field, so the transcrip
 - Store tests: a `transcript` payload is accepted with a valid target, text and locale, and refused with empty or over-long text, a bad locale, a bad target, or an extra field. Applying it to a voice message sets `text`/`locale`. It is ignored for a text message, a deleted message, another person's message, or a voice message that already has a transcript. An early transcript is applied once its voice message arrives.
 - Manual, on the Cloudflare URL with a new chat: record on desktop Chrome and on the Android app, in English to a partner set to Spanish and the other way round. Check the transcript on both sides, the translation on the receiver, a cancelled recording, recording while call captions are on (Android: no transcript, voice still sent), and an older app version receiving one (voice plays, plus one "Update" row).
 
-## Open checks before building
+## Checks
+- Done 2026-12-21 (recording step deployed): Peter confirmed live words show while recording and the recording sounds normal, on the Pixel 9a Android app and on desktop Chrome.
+
+## Open checks before building (resolved above for the Android app and desktop Chrome)
 1. On the Android app: confirm `MediaRecorder` and `androidRecognition` can share one microphone stream without the recording going silent. This is the main risk. If it fails, the fallback is to send voice messages without text on Android until a new app version adds native support.
 2. Chrome on Android phones (not the app): check whether recognition and recording can run together. If not, skip the transcript there.

@@ -40,6 +40,8 @@ export async function androidTranslator(source, target) {
 }
 
 let active;
+// True while live captions (or another recording) are using Android's recognizer; only one session can run.
+export const androidSpeechBusy = () => Boolean(active);
 globalThis.androidSpeechReady = id => {
   if (active?.id === id) active.onready();
 };

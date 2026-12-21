@@ -1,4 +1,4 @@
-import { androidTranslator } from './android-bridge.js';
+import { androidRecognition, androidSpeechBusy, androidTranslator } from './android-bridge.js';
 import { safetyCode } from './chat-crypto.js';
 import { maxText, openChatStore, voiceMaxSeconds } from './chat-store.js';
 import { createChatSync } from './chat-sync.js';
@@ -176,6 +176,11 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   button('Cancel', recorderBar, () => stopRecording(false));
   const recordSend = button('Send', recorderBar, () => stopRecording(true));
   recordSend.className = 'voice-send';
+  // The words recognised so far while recording (stage 8). A div, because the form hides its other children then.
+  const recordText = make('div', '', form);
+  recordText.className = 'voice-live';
+  recordText.hidden = true;
+  recordText.setAttribute('aria-live', 'polite');
   function updateVoice() {
     const voice = !input.value.trim() && active?.mode !== 'edit';
     send.hidden = voice;
@@ -400,6 +405,7 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     }
     current.started = Date.now();
     recordSend.disabled = false;
+    startTranscript(current);
     const tick = () => {
       const seconds = Math.floor((Date.now() - current.started) / 1000);
       recordTime.textContent = clock(Math.min(seconds, voiceMaxSeconds)) + ' / ' + clock(voiceMaxSeconds);
@@ -419,10 +425,88 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     clearInterval(current.timer);
     form.classList.remove('recording');
     recorderBar.hidden = true;
+    recordText.hidden = true;
+    recordText.textContent = '';
+    current.transcriptDone = stopTranscript(current, sendIt);
     if (current.recorder?.state === 'recording') current.recorder.stop();
     current.stream?.getTracks().forEach(track => track.stop());
     if (active === current.screen) (sendIt ? input : mic).focus();
   }
+  // ---- Transcript while recording (stage 8): the sender's device writes down the words, in their spoken language ----
+  // Nothing is sent yet; this step only shows the words live, to check recording and recognition can share the mic.
+  function startTranscript(current) {
+    const locale = current.screen.contact.languages?.spoken || sourceLocale();
+    current.finals = [];
+    current.interim = '';
+    current.restarts = 0;
+    const show = () => {
+      if (recording !== current) return;
+      recordText.textContent = [...current.finals, current.interim].join(' ').trim();
+      recordText.hidden = !recordText.textContent;
+    };
+    if (globalThis.ChatLinguaAndroid) {
+      // Live captions in a call already use the recognizer: send this voice message without text.
+      if (androidSpeechBusy()) return;
+      // Fed from the recording's own microphone stream, so the recorder and the recognizer share one microphone.
+      const recognition = androidRecognition(current.stream, locale, {
+        onready() {},
+        onresult(text) { if (text?.trim()) { current.finals.push(text.trim()); show(); } },
+        onerror() {},
+        onend() {
+          // The recognizer ends after a pause; start it again while still recording.
+          if (recording === current && ++current.restarts < 30) setTimeout(() => { if (recording === current) recognition.start(); }, 200);
+          else current.transcriptEnded?.();
+        },
+      });
+      current.recognition = recognition;
+      recognition.start();
+      return;
+    }
+    const Recognition = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
+    if (!Recognition) return;
+    const recognition = new Recognition();
+    recognition.lang = locale;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.onresult = event => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        if (result.isFinal) { if (result[0].transcript.trim()) current.finals.push(result[0].transcript.trim()); }
+        else interim += result[0].transcript;
+      }
+      current.interim = interim;
+      show();
+    };
+    // Errors that won't go away (no permission, unsupported language) stop the restarts, so they can't loop.
+    recognition.onerror = event => { if (/not-allowed|not-supported|network/.test(event.error)) current.recognitionFailed = true; };
+    recognition.onend = () => {
+      if (recording === current && !current.recognitionFailed && ++current.restarts < 30) { try { recognition.start(); } catch {} }
+      else current.transcriptEnded?.();
+    };
+    current.recognition = recognition;
+    try { recognition.start(); } catch { current.recognition = undefined; }
+  }
+  // Waits up to 1.5 s for the last words, then releases the recognizer. Resolves with the text, or '' when cancelled.
+  function stopTranscript(current, keep) {
+    const recognition = current.recognition;
+    if (!recognition) return Promise.resolve('');
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        current.transcriptEnded = undefined;
+        if (recognition.destroy) recognition.destroy();
+        else try { recognition.abort(); } catch {}
+        resolve(keep ? current.finals.join(' ').trim() : '');
+      };
+      const timer = setTimeout(finish, keep ? 1500 : 0);
+      current.transcriptEnded = finish;
+      if (!keep) return;
+      // A browser recognizer finalises what it heard on stop(); Android's ends by itself once the microphone stops.
+      if (!recognition.destroy) try { recognition.stop(); } catch { finish(); }
+    });
+  }
+
   async function finishRecording(current) {
     const { screen } = current;
     if (!current.send || active !== screen) return;
