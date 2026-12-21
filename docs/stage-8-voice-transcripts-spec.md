@@ -1,6 +1,6 @@
 # Stage 8: translated voice messages in saved chat
 
-Peter asked for this on 2026-12-20 ("translate voice recordings in chat. they still appear in the native language") and chose the on-device approach: the sender's device writes down what was said while recording, and the receiver translates that text like a typed message. Status: **approved by Peter 2026-12-20**, including the new `transcript` message type.
+Peter asked for this on 2026-12-20 ("translate voice recordings in chat. they still appear in the native language") and chose the on-device approach: the sender's device writes down what was said while recording, and the receiver translates that text like a typed message. Status: **Done.** Approved by Peter 2026-12-20, including the new `transcript` message type; built and deployed 2026-12-21, and Peter confirmed it works (words under the player, translated on the other side). Early transcripts can't happen: the sync holds a transcript until its voice message has gone, and one whose voice message is missing is dropped.
 
 ## What the user sees
 - Recording works as now. While recording, the bar also shows the words as they are recognised, in small text under the timer, so the sender can see it is working. Nothing changes if recognition is not available: the voice message is sent without text.

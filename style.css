@@ -506,6 +506,10 @@ body.in-call .app-update { display: none; }
 .voice-recorder { display: flex; align-items: center; gap: .6rem; }
 .voice-recorder[hidden] { display: none; }
 .voice-recorder [role=timer] { flex: 1; font-variant-numeric: tabular-nums; }
+.voice-transcript { margin-top: .35rem; }
+.voice-transcript p { margin: 0; overflow-wrap: anywhere; }
+.voice-transcript p.translating, .voice-transcript .chat-original { color: var(--muted, #aaa); font-size: .92em; }
+.voice-transcript-toggle { margin-top: .25rem; padding: .15rem .5rem; font-size: var(--text-small, .85rem); }
 .voice-live { font-size: var(--text-small, .85rem); color: var(--muted, #aaa); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .voice-live[hidden] { display: none; }
 .voice-dot { width: .75rem; height: .75rem; border-radius: 50%; background: #d93025; animation: voice-dot 1s ease-in-out infinite alternate; }

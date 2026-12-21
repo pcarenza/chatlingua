@@ -36,7 +36,7 @@ function validFile({ kind, file, replyTo, ...rest }) {
 
 // Valid, but from a newer version of the app.
 const unsupported = payload => typeof payload?.type === 'string' &&
-  (payload.type === 'file' ? typeof payload.kind === 'string' && !Object.hasOwn(fileKinds, payload.kind) : !['text', 'edit', 'delete'].includes(payload.type));
+  (payload.type === 'file' ? typeof payload.kind === 'string' && !Object.hasOwn(fileKinds, payload.kind) : !['text', 'edit', 'delete', 'transcript'].includes(payload.type));
 
 // What an encrypted message may contain. Anything else is kept as "unreadable".
 function validPayload(payload) {
@@ -44,6 +44,8 @@ function validPayload(payload) {
   if (payload.type === 'delete') return uuidPattern.test(payload.target);
   if (payload.type === 'file') return validFile(payload);
   if (!validText(payload.text) || !localePattern.test(payload.locale)) return false;
+  // The words of a voice message (stage 8): sent as its own message, because older versions refuse extra file fields.
+  if (payload.type === 'transcript') return uuidPattern.test(payload.target) && Object.keys(payload).sort().join() === 'at,locale,target,text,type';
   if (payload.type === 'edit') return uuidPattern.test(payload.target);
   return payload.type === 'text' && (payload.replyTo === undefined || uuidPattern.test(payload.replyTo));
 }
@@ -77,6 +79,13 @@ export async function openChatStore() {
     if (!message || message.deleted || message.kind || message.file || at < (message.edited ?? 0)) return false;
     const { translation, ...original } = message;
     messages.put({ ...original, text, locale, edited: at });
+    return true;
+  }
+  // Puts the words on a voice message that has none yet. Returns whether it did.
+  function applyTranscript(messages, message, { text, locale }) {
+    if (!message || message.deleted || message.kind || message.file?.kind !== 'voice' || message.text) return false;
+    const { translation, ...rest } = message;
+    messages.put({ ...rest, text, locale });
     return true;
   }
   function applyDelete(messages, message) {
@@ -168,6 +177,18 @@ export async function openChatStore() {
       });
     },
 
+    // The words of my voice message, sent after it (the sync waits until the voice message has gone).
+    async addTranscript(chat, target, { text, locale }) {
+      const payload = { type: 'transcript', target, text, locale, at: Date.now() };
+      if (!validPayload(payload)) throw new Error('Invalid message');
+      return transact(['messages', 'outbox'], 'readwrite', async (messages, outbox) => {
+        const message = await record(messages, chat, 'me', target);
+        if (!applyTranscript(messages, message, payload)) throw new Error('Message unavailable');
+        if (neverArrived(message)) return;
+        outbox.add({ id: crypto.randomUUID(), chat, payload, state: 'queued' });
+      });
+    },
+
     // Returns whether the message had a file, so the server's copy can be deleted too.
     async deleteText(chat, target) {
       const payload = { type: 'delete', target, at: Date.now() };
@@ -180,7 +201,7 @@ export async function openChatStore() {
         // The text must not stay in the queue, in the message itself or in an edit. An item with a device may have
         // reached the server already, so it keeps its place but would now repeat the delete.
         for (const item of items) {
-          if (item.id !== target && !(item.payload.type === 'edit' && item.payload.target === target)) continue;
+          if (item.id !== target && !(['edit', 'transcript'].includes(item.payload.type) && item.payload.target === target)) continue;
           if (item.device) outbox.put({ ...item, payload }); else outbox.delete(item.seq);
         }
         // If it never left this device, nobody needs to hear about it.
@@ -202,6 +223,10 @@ export async function openChatStore() {
             ...file.seconds !== undefined && { seconds: file.seconds } } }
         : { type: 'text', at: Date.now(), text, locale, ...replyTo && { replyTo } };
       outbox.add({ id, chat, payload, state: 'queued' });
+      // A voice message's words go again after it.
+      if (file?.kind === 'voice' && text && locale) {
+        outbox.add({ id: crypto.randomUUID(), chat, payload: { type: 'transcript', target: id, text, locale, at: Date.now() }, state: 'queued' });
+      }
       messages.put({ ...message, state: 'queued' });
     }),
 
@@ -284,7 +309,9 @@ export async function openChatStore() {
           download = id;
         } else {
           const message = await record(messages, chat, 'them', payload.target);
-          if (payload.type === 'edit') applyEdit(messages, message, payload);
+          // Words for a voice message that isn't here (it was deleted, or never arrived) are dropped.
+          if (payload.type === 'transcript') applyTranscript(messages, message, payload);
+          else if (payload.type === 'edit') applyEdit(messages, message, payload);
           else if (applyDelete(messages, message) && message.file) removed = payload.target;
         }
       });

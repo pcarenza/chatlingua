@@ -148,6 +148,42 @@ for (const android of [false, true]) {
     await assert.rejects(ana.send(ben.code, 'x'.repeat(4001)));
   });
 
+  test('a voice message\'s words arrive after it and go with it when deleted' + where, options, async () => {
+    const { ana, ben } = await friends(android);
+    const voice = await ana.run(async other => {
+      const message = await chat.sync.sendFile(other, { kind: 'voice', mime: 'audio/webm', seconds: 3, data: new Uint8Array([26, 69, 223, 163, 1, 2, 3]) });
+      await chat.sync.sendTranscript(other, message.id, { text: 'Hola, ¿qué tal?', locale: 'es-ES' });
+      return message.id;
+    }, ben.code);
+    const arrived = await until(async () => (await ben.history(ana.code)).find(message => message.id === voice && message.text), 'the words');
+    assert.deepEqual([arrived.file.kind, arrived.text, arrived.locale], ['voice', 'Hola, ¿qué tal?', 'es-ES']);
+    // Only once, only for a voice message, only valid text.
+    await assert.rejects(ana.act('sendTranscript', ben.code, voice, { text: 'Again', locale: 'es-ES' }));
+    const text = await ana.send(ben.code, 'Plain text');
+    await assert.rejects(ana.act('sendTranscript', ben.code, text, { text: 'Words', locale: 'es-ES' }));
+    const other = await ana.run(async code => (await chat.sync.sendFile(code, { kind: 'voice', mime: 'audio/webm', seconds: 2, data: new Uint8Array([26, 69, 223, 163]) })).id, ben.code);
+    await assert.rejects(ana.act('sendTranscript', ben.code, other, { text: 'x'.repeat(4001), locale: 'es-ES' }));
+    await assert.rejects(ana.act('sendTranscript', ben.code, other, { text: 'Words', locale: 'spanish' }));
+    await ana.act('remove', ben.code, voice);
+    await until(async () => (await ben.history(ana.code)).find(message => message.id === voice)?.deleted, 'the delete');
+    const gone = (await ben.history(ana.code)).find(message => message.id === voice);
+    assert.equal(gone.text, undefined);
+  });
+
+  test('a voice message\'s words wait in the queue until the voice message has gone' + where, options, async () => {
+    const { ana, ben } = await friends(android);
+    await ana.run(() => chat.sync.stop());
+    const queue = await ana.run(async other => {
+      const message = await chat.store.addFile(other, { kind: 'voice', mime: 'audio/webm', seconds: 2, data: new Uint8Array([26, 69, 223, 163]) });
+      await chat.store.addTranscript(other, message.id, { text: 'Words', locale: 'en-US' });
+      return (await chat.store.queued()).map(item => item.payload.type);
+    }, ben.code);
+    assert.deepEqual(queue, ['file', 'transcript']);
+    const id = (await ana.history(ben.code)).find(message => message.file)?.id;
+    await ana.run((other, id) => chat.store.deleteText(other, id), ben.code, id);
+    assert.deepEqual(await ana.run(() => chat.store.queued()), [], 'deleting the voice message takes its words out of the queue');
+  });
+
   test('a message deleted before it was sent never leaves' + where, options, async () => {
     const { ana, ben } = await friends(android);
     await ana.run(() => chat.sync.stop());

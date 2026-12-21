@@ -433,9 +433,8 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     if (active === current.screen) (sendIt ? input : mic).focus();
   }
   // ---- Transcript while recording (stage 8): the sender's device writes down the words, in their spoken language ----
-  // Nothing is sent yet; this step only shows the words live, to check recording and recognition can share the mic.
   function startTranscript(current) {
-    const locale = current.screen.contact.languages?.spoken || sourceLocale();
+    const locale = current.locale = current.screen.contact.languages?.spoken || sourceLocale();
     current.finals = [];
     current.interim = '';
     current.restarts = 0;
@@ -518,8 +517,13 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       const data = new Uint8Array(await blob.arrayBuffer());
       await ready;
       const seconds = Math.min(voiceMaxSeconds, current.seconds);
-      await sync.sendFile(screen.contact.code, { kind: 'voice', mime: current.mime, seconds, data, replyTo });
+      const message = await sync.sendFile(screen.contact.code, { kind: 'voice', mime: current.mime, seconds, data, replyTo });
       sent(screen, replyTo);
+      // The words follow on their own; a voice message is never held back or lost because of them.
+      const text = (await current.transcriptDone)?.slice(0, maxText).trim();
+      if (text && message?.id && current.locale) {
+        sync.sendTranscript(screen.contact.code, message.id, { text, locale: current.locale }).catch(() => {});
+      }
     } catch (error) {
       if (active === screen) showError(error?.name === 'QuotaExceededError' ? 'There is not enough space on this device.' : 'Voice message could not be sent.');
     }
@@ -847,13 +851,53 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       showReceipt(row.querySelector('small'), next);
       showQuote(row, next, quoted);
       showActions();
+      showTranscript(row, actions, next, screen);
       row.showNote();
       start();
     };
     showActions();
+    showTranscript(row, actions, message, screen);
     row.showNote();
     start();
     return row;
+  }
+
+  // The words of a voice message under its player (stage 8): mine as said, theirs translated like a typed message.
+  // Rebuilt on each update; the player above it is never touched.
+  function showTranscript(row, actions, message, screen) {
+    let box = row.querySelector(':scope > .voice-transcript');
+    if (message.file?.kind !== 'voice' || !message.text || message.deleted) return box?.remove();
+    if (!box) {
+      box = make('div');
+      box.className = 'voice-transcript';
+      actions.before(box);
+    }
+    box.replaceChildren();
+    const text = make('p', '', box);
+    text.dir = 'auto';
+    text.textContent = message.text;
+    const target = targetFor(screen);
+    if (message.from === 'me' || !message.locale || message.locale.split('-')[0] === target.split('-')[0]) return;
+    if (message.translation?.target === target) {
+      text.textContent = message.translation.text;
+      if (message.translation.online) text.title = t('Translated online');
+      const original = make('p', '', box);
+      original.className = 'chat-original';
+      original.dir = 'auto';
+      original.textContent = message.text;
+      original.hidden = !showOriginal();
+      const toggle = button(original.hidden ? 'Show original' : 'Hide original', box, () => {
+        original.hidden = !original.hidden;
+        toggle.textContent = t(original.hidden ? 'Show original' : 'Hide original');
+      });
+      toggle.className = 'voice-transcript-toggle';
+    } else {
+      // The original shows while it is being translated.
+      text.classList.add('translating');
+      const retry = button('Translate', box, () => queueTranslation(screen, message, target, true));
+      retry.className = 'voice-transcript-toggle';
+      queueTranslation(screen, message, target);
+    }
   }
 
   function showTime(time, message) {
@@ -898,7 +942,9 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     body.textContent = message.deleted ? t('Message deleted')
       : message.kind === 'key-changed' ? t('Your contact’s encryption key changed.')
       : message.kind === 'unreadable' ? t('This message could not be decrypted.')
-      : message.kind === 'unsupported' ? t('Update ChatLingua to see this.') : message.text;
+      : message.kind === 'unsupported' ? t('Update ChatLingua to see this.')
+      // A voice message's words are shown under its player (showTranscript), not here.
+      : message.file ? '' : message.text;
     if (message.kind || message.deleted) return row;
     if (message.file) return renderFile(row, body, message);
 

@@ -300,8 +300,10 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
         while (!over) {
           if (again) skipped.clear();
           again = false;
-          const item = (await store.queued()).find(({ id, chat, payload }) =>
-            !skipped.has(chat) && (payload.type !== 'file' || uploaded.has(id)));
+          const queued = await store.queued();
+          // A voice message's words wait until the voice message itself has gone, so they never arrive first.
+          const item = queued.find(({ id, chat, payload }) => !skipped.has(chat) && (payload.type !== 'file' || uploaded.has(id)) &&
+            (payload.type !== 'transcript' || !queued.some(other => other.id === payload.target)));
           if (!item) {
             if (again) continue;
             break;
@@ -588,6 +590,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     send: act(store.addText), // (code, { text, locale, replyTo })
     edit: act(store.editText), // (code, id, { text, locale })
     sendFile: act(store.addFile), // (code, { kind, data, replyTo })
+    sendTranscript: act(store.addTranscript), // (code, voice message id, { text, locale })
     remove: act(async (chat, id) => { if (await store.deleteText(chat, id)) forget(profile, id); }), // (code, id)
     retry: act(store.retryText), // (code, id), after "expired" or "failed"
     async markRead(chat) {
