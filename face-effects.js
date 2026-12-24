@@ -8,6 +8,9 @@ const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/face_landmark
 const LOAD_TIMEOUT = 45_000;
 
 export const FACE_EFFECTS = [
+  { id: 'antlers', label: 'Reindeer', kind: 'overlay' },
+  { id: 'santa', label: 'Santa', kind: 'overlay' },
+  { id: 'frost-grump', label: 'Frost grump', kind: 'overlay' },
   { id: 'sunglasses', label: 'Sunglasses', kind: 'overlay' },
   { id: 'heart-eyes', label: 'Heart eyes', kind: 'overlay' },
   { id: 'party-hat', label: 'Party hat', kind: 'overlay' },
@@ -1057,6 +1060,288 @@ Object.assign(drawers, {
     const src = { x: o.center.x, y: o.center.y + o.faceH * 0.02, w: o.faceW * 1.0, h: o.faceH * 1.05, rot: o.roll };
     const dst = { x: g.center.x, y: g.center.y + g.faceH * 0.02, w: g.faceW * 1.05, h: g.faceH * 1.1, rot: g.roll };
     pastePatch(ctx, env, src, dst);
+  },
+});
+
+// ---- Christmas overlays -----------------------------------------------------------------------------------
+
+// Puts the origin at `p`, turned with the face, and returns a function that places face points in that space.
+function faceSpace(ctx, g, p) {
+  ctx.translate(p.x, p.y);
+  ctx.rotate(g.roll);
+  const c = Math.cos(g.roll), s = Math.sin(g.roll);
+  return q => ({ x: (q.x - p.x) * c + (q.y - p.y) * s, y: (q.y - p.y) * c - (q.x - p.x) * s });
+}
+
+function snowBand(ctx, width, height, bumps, curve) {
+  ctx.beginPath();
+  for (let i = 0; i < bumps; i++) {
+    const u = i / (bumps - 1) * 2 - 1, r = height * (0.52 + 0.1 * hash(i + 4));
+    const x = u * width / 2, y = curve * u * u;
+    ctx.moveTo(x + r, y);
+    ctx.arc(x, y, r, 0, TAU);
+  }
+  ctx.fill();
+}
+
+function icicle(ctx, x, y, width, length) {
+  ctx.beginPath();
+  ctx.moveTo(x - width / 2, y);
+  ctx.quadraticCurveTo(x - width * 0.12, y + length * 0.55, x, y + length);
+  ctx.quadraticCurveTo(x + width * 0.2, y + length * 0.5, x + width / 2, y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+Object.assign(drawers, {
+  antlers(ctx, g) {
+    faceSpace(ctx, g, g.forehead);
+    const W = g.faceW, H = g.faceH;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.scale(side, 0.84);
+      // Ear.
+      ctx.save();
+      ctx.translate(W * 0.44, H * 0.06);
+      ctx.rotate(-0.35);
+      for (const [color, k] of [['#6f4423', 1], ['#e8b48c', 0.58]]) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(W * 0.16 * k, -H * 0.13 * k, W * 0.36 * k, -H * 0.02 * k);
+        ctx.quadraticCurveTo(W * 0.18 * k, H * 0.1 * k, 0, 0);
+        ctx.fill();
+      }
+      ctx.restore();
+      // Antler: a main beam with three points, drawn dark first and then lighter on top.
+      const beam = [
+        [0.17, 0.06, 0.24, -0.26, 0.5, -0.32, 0.5, -0.66, 0.085],
+        [0.27, -0.17, 0.2, -0.3, 0.2, -0.36, 0.23, -0.44, 0.06],
+        [0.42, -0.3, 0.56, -0.32, 0.64, -0.38, 0.68, -0.5, 0.058],
+        [0.49, -0.46, 0.42, -0.56, 0.38, -0.6, 0.37, -0.7, 0.05],
+      ];
+      for (const [color, k] of [['#4b2b12', 1.4], ['#a06a38', 1], ['#c99458', 0.36]]) {
+        ctx.strokeStyle = color;
+        for (const [x0, y0, x1, y1, x2, y2, x3, y3, thick] of beam) {
+          ctx.lineWidth = Math.max(1, W * thick * k);
+          ctx.beginPath();
+          ctx.moveTo(W * x0, H * y0);
+          ctx.bezierCurveTo(W * x1, H * y1, W * x2, H * y2, W * x3, H * y3);
+          ctx.stroke();
+        }
+      }
+      // Holly at the root.
+      ctx.fillStyle = '#23803a';
+      for (const turn of [-0.7, 0.5]) {
+        ctx.save();
+        ctx.translate(W * 0.17, H * 0.03);
+        ctx.rotate(turn);
+        ctx.beginPath();
+        ctx.ellipse(W * 0.075, 0, W * 0.08, W * 0.035, 0, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = '#e0262c';
+      for (const [x, y] of [[0.14, 0.02], [0.2, 0.045], [0.16, 0.065]]) {
+        ctx.beginPath();
+        ctx.arc(W * x, H * y, W * 0.028, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  },
+
+  santa(ctx, g, env) {
+    const W = g.faceW, H = g.faceH;
+    ctx.save();
+    const at = faceSpace(ctx, g, g.mouth);
+    const chin = at(g.chin).y, lip = at(mid(g.P(L.noseBase), g.P(L.lipTop))).y, side = at(g.center).y;
+    const rx = W * 0.55, ry = chin - side + H * 0.3;
+    const white = ctx.createLinearGradient(0, side, 0, side + ry);
+    white.addColorStop(0, '#ffffff');
+    white.addColorStop(1, '#dfe5ee');
+    ctx.fillStyle = white;
+    // Curls round the edge.
+    ctx.beginPath();
+    for (let i = 0; i <= 12; i++) {
+      const a = i / 12 * Math.PI, r = W * (0.075 + 0.05 * Math.sin(a));
+      const x = Math.cos(a) * rx * 0.94, y = side + Math.sin(a) * ry * 0.92;
+      ctx.moveTo(x + r, y);
+      ctx.arc(x, y, r, 0, TAU);
+    }
+    ctx.fill();
+    // The beard, with a hole that opens with the mouth.
+    ctx.beginPath();
+    ctx.moveTo(-rx, side);
+    ctx.bezierCurveTo(-rx, side + ry * 1.3, rx, side + ry * 1.3, rx, side);
+    ctx.bezierCurveTo(rx * 0.72, side + H * 0.1, W * 0.3, lip, 0, lip);
+    ctx.bezierCurveTo(-W * 0.3, lip, -rx * 0.72, side + H * 0.1, -rx, side);
+    ctx.closePath();
+    ctx.ellipse(0, H * 0.012, g.mouthW * 0.56, H * (0.045 + g.open * 0.62), 0, 0, TAU);
+    ctx.fill('evenodd');
+    ctx.strokeStyle = 'rgba(140,155,180,.55)';
+    ctx.lineWidth = Math.max(1, W * 0.012);
+    ctx.lineCap = 'round';
+    for (const [x, y, s] of [[-0.3, 0.5, 1], [0.3, 0.5, -1], [-0.14, 0.78, 1], [0.14, 0.78, -1], [0, 0.95, 1], [-0.4, 0.25, 1], [0.4, 0.25, -1]]) {
+      const cx = x * W, cy = side + y * ry, r = W * 0.07;
+      ctx.beginPath();
+      ctx.moveTo(cx - s * r, cy - r);
+      ctx.quadraticCurveTo(cx - s * r, cy + r, cx + s * r * 0.8, cy + r * 0.7);
+      ctx.stroke();
+    }
+    // Moustache.
+    const mw = Math.max(g.mouthW * 0.85, W * 0.3), mh = H * 0.12;
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = 'rgba(140,155,180,.75)';
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.translate(0, lip);
+      ctx.scale(s, 1);
+      ctx.beginPath();
+      ctx.moveTo(0, -mh * 0.35);
+      ctx.bezierCurveTo(mw * 0.35, -mh * 0.8, mw * 0.8, -mh * 0.1, mw * 1.08, -mh * 0.45);
+      ctx.bezierCurveTo(mw * 1.05, mh * 0.65, mw * 0.45, mh * 0.85, 0, mh * 0.3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // Hat. The tip hangs down whichever way the head tilts.
+    faceSpace(ctx, g, g.forehead);
+    ctx.translate(0, H * 0.03);
+    const bw = W * 1.04, hh = H * 0.62, swing = Math.sin(env.now * 0.0022) * W * 0.02 - Math.sin(g.roll) * W * 0.12;
+    const tipX = bw * 0.62 + swing, tipY = -hh * 0.12;
+    const red = ctx.createLinearGradient(-bw / 2, -hh, bw / 2, 0);
+    red.addColorStop(0, '#ee3b3f');
+    red.addColorStop(1, '#a80f1b');
+    ctx.fillStyle = red;
+    ctx.strokeStyle = '#7d0913';
+    ctx.lineWidth = Math.max(1.5, W * 0.014);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-bw * 0.47, 0);
+    ctx.bezierCurveTo(-bw * 0.42, -hh * 0.75, -bw * 0.12, -hh * 1.12, bw * 0.16, -hh);
+    ctx.bezierCurveTo(bw * 0.46, -hh * 0.9, bw * 0.6, -hh * 0.6, tipX + bw * 0.03, tipY);
+    ctx.lineTo(tipX - bw * 0.06, tipY);
+    ctx.bezierCurveTo(bw * 0.5, -hh * 0.42, bw * 0.44, -hh * 0.5, bw * 0.38, -hh * 0.5);
+    ctx.quadraticCurveTo(bw * 0.46, -hh * 0.25, bw * 0.47, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(bw * 0.38, -hh * 0.5);
+    ctx.quadraticCurveTo(bw * 0.24, -hh * 0.66, bw * 0.06, -hh * 0.62);
+    ctx.stroke();
+    ctx.fillStyle = '#cfd6e2';
+    ctx.save();
+    ctx.translate(0, H * 0.018);
+    snowBand(ctx, bw, H * 0.15, 11, H * 0.05);
+    ctx.restore();
+    ctx.fillStyle = '#ffffff';
+    snowBand(ctx, bw, H * 0.14, 11, H * 0.05);
+    const pom = ctx.createRadialGradient(tipX - W * 0.03, tipY, W * 0.01, tipX, tipY + W * 0.05, W * 0.11);
+    pom.addColorStop(0, '#ffffff');
+    pom.addColorStop(1, '#d5dce7');
+    ctx.fillStyle = pom;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY + W * 0.05, W * 0.1, 0, TAU);
+    ctx.fill();
+  },
+
+  // An original winter grouch: frozen skin, heavy ice brows, icicles and a berry nose.
+  'frost-grump'(ctx, g, env) {
+    const W = g.faceW, H = g.faceH;
+    const at = faceSpace(ctx, g, g.center);
+    const talk = clamp((g.open - 0.03) / 0.15, 0, 1);
+    // Tints the skin and keeps the person's own expression underneath.
+    ctx.save();
+    ctx.scale(W * 0.56, H * 0.56);
+    const skin = ctx.createRadialGradient(0, 0, 0.7, 0, 0, 1);
+    skin.addColorStop(0, 'rgba(70,130,255,.8)');
+    skin.addColorStop(1, 'rgba(70,130,255,0)');
+    ctx.globalCompositeOperation = 'color';
+    ctx.fillStyle = skin;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+
+    const ice = ctx.createLinearGradient(0, -H * 0.5, 0, H * 0.75);
+    ice.addColorStop(0, '#f4fbff');
+    ice.addColorStop(1, '#8cc4f5');
+    ctx.lineJoin = ctx.lineCap = 'round';
+    const outline = () => { ctx.fillStyle = ice; ctx.strokeStyle = '#3f6fb5'; ctx.lineWidth = Math.max(1, W * 0.012); };
+    outline();
+    // Icicle beard, longest in the middle. It shivers.
+    const chin = at(g.chin).y;
+    for (let i = 0; i < 9; i++) {
+      const u = i / 4 - 1, shiver = Math.sin(env.now * 0.03 + i * 2) * W * 0.004;
+      icicle(ctx, u * W * 0.4 + shiver, chin - H * 0.02 - u * u * H * 0.2, W * 0.12, H * (0.34 - 0.2 * Math.abs(u)) * (0.8 + 0.4 * hash(i + 2)));
+    }
+    // Snow drift on top, with two crooked ice horns.
+    const top = at(g.forehead).y;
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.translate(s * W * 0.27, top);
+      ctx.scale(s, -1);
+      ctx.rotate(-0.25);
+      icicle(ctx, 0, 0, W * 0.15, H * (s < 0 ? 0.36 : 0.27));
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.translate(0, top + H * 0.02);
+    ctx.fillStyle = '#c3daf3';
+    snowBand(ctx, W * 0.8, H * 0.15, 8, H * 0.07);
+    ctx.translate(0, -H * 0.02);
+    ctx.fillStyle = '#ffffff';
+    snowBand(ctx, W * 0.8, H * 0.14, 8, H * 0.07);
+    ctx.restore();
+    // Brows: down and together when quiet, up when it complains.
+    outline();
+    [[at(g.eyeR), -1], [at(g.eyeL), 1]].forEach(([eye, s]) => {
+      ctx.save();
+      ctx.translate(eye.x + s * W * 0.02, eye.y - H * (0.1 + 0.05 * talk));
+      ctx.scale(s, 1);
+      ctx.rotate(-0.42 + 0.22 * talk);
+      ctx.beginPath();
+      ctx.moveTo(-W * 0.17, -H * 0.045);
+      ctx.lineTo(-W * 0.15, H * 0.05);
+      ctx.lineTo(W * 0.02, H * 0.035);
+      ctx.lineTo(W * 0.2, H * 0.03);
+      ctx.lineTo(W * 0.24, -H * 0.05);
+      ctx.lineTo(W * 0.07, -H * 0.06);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    });
+    // Grumpy creases beside the mouth.
+    const mouth = at(g.mouth);
+    ctx.strokeStyle = 'rgba(40,70,140,.75)';
+    ctx.lineWidth = Math.max(1.5, W * 0.02);
+    for (const s of [-1, 1]) {
+      const x = mouth.x + s * g.mouthW * 0.62;
+      ctx.beginPath();
+      ctx.moveTo(x - s * W * 0.03, mouth.y - H * 0.05);
+      ctx.quadraticCurveTo(x + s * W * 0.05, mouth.y, x + s * W * 0.03, mouth.y + H * 0.09);
+      ctx.stroke();
+    }
+    // Berry nose with a drip frozen to it.
+    const nose = at(g.P(L.noseTip)), r = g.io * 0.21;
+    outline();
+    icicle(ctx, nose.x + r * 0.25, nose.y + r * 0.7, r * 0.55, r * 1.1);
+    const berry = ctx.createRadialGradient(nose.x - r * 0.35, nose.y - r * 0.4, r * 0.08, nose.x, nose.y, r);
+    berry.addColorStop(0, '#f0a8ff');
+    berry.addColorStop(0.4, '#9b3fd0');
+    berry.addColorStop(1, '#4f1580');
+    ctx.fillStyle = berry;
+    ctx.beginPath();
+    ctx.arc(nose.x, nose.y, r, 0, TAU);
+    ctx.fill();
   },
 });
 

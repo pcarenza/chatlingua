@@ -178,6 +178,9 @@ Filters|Filtros|Filtres|Filtros
 Face|Cara|Visage|Rosto
 Sunglasses|Gafas de sol|Lunettes de soleil|Óculos escuros
 Heart eyes|Ojos de corazón|Yeux en cœur|Olhos de coração
+Reindeer|Reno|Renne|Rena
+Santa|Papá Noel|Père Noël|Papai Noel
+Frost grump|Gruñón helado|Ronchon givré|Rabugento gelado
 Party hat|Gorro de fiesta|Chapeau de fête|Chapéu de festa
 Crown|Corona|Couronne|Coroa
 Mustache|Bigote|Moustache|Bigode
