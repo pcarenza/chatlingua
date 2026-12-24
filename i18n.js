@@ -191,6 +191,10 @@ Tiny face|Cara pequeña|Petit visage|Rosto pequeno
 Big head|Cabeza grande|Grosse tête|Cabeça grande
 Alien|Alienígena|Extraterrestre|Alienígena
 Squash|Aplastar|Écraser|Achatar
+Companion|Compañero|Compagnon|Companheiro
+Blip, your companion. Tap to play.|Blip, tu compañero. Toca para jugar.|Blip, votre compagnon. Touchez pour jouer.|Blip, seu companheiro. Toque para brincar.
+The companion could not start.|No se pudo iniciar el compañero.|Impossible de démarrer le compagnon.|Não foi possível iniciar o companheiro.
+The companion was turned off to protect the call.|El compañero se desactivó para proteger la llamada.|Le compagnon a été désactivé pour protéger l’appel.|O companheiro foi desativado para proteger a chamada.
 Face effects could not load.|No se pudieron cargar los efectos de cara.|Impossible de charger les effets de visage.|Não foi possível carregar os efeitos de rosto.
 Loading face effects…|Cargando efectos de cara…|Chargement des effets de visage…|Carregando efeitos de rosto…
 Could not apply that effect.|No se pudo aplicar ese efecto.|Impossible d’appliquer cet effet.|Não foi possível aplicar esse efeito.

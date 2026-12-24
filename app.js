@@ -2546,6 +2546,7 @@ function leave(message, state = 'idle') {
   session.pipeline = null;
   faceRequest++;
   setFaceBusy(false);
+  stopCompanion();
   openEffects(false);
   request('/' + session.id + '/leave', { token: session.token, method: 'POST', keepalive: true }).catch(() => {});
   ui.local.srcObject = ui.remote.srcObject = null;
@@ -3488,6 +3489,73 @@ function chooseEmoji(emoji) {
   updateEffectsUi();
   call?.pipeline?.setFaceEmoji(emoji);
 }
+
+// Companion: a small 3D character drawn over the call on this device only. It is never part of the sent video.
+const companionGrid = get('companion-grid'), companionChips = new Map();
+let companion = null, companionRequest = 0;
+for (const [id, label] of [['none', t('None')], ['blip', 'Blip']]) companionChips.set(id, makeChip(companionGrid, label, () => chooseCompanion(id)));
+companionChips.get('blip').translate = false;
+
+function showCompanionChoice(id, loading = false) {
+  for (const [key, chip] of companionChips) {
+    chip.setAttribute('aria-pressed', String(key === id));
+    chip.toggleAttribute('aria-busy', false);
+    if (loading && key === id) chip.setAttribute('aria-busy', 'true');
+  }
+}
+
+// It stands on the captions, or on the controls when there are none.
+function companionFloor() {
+  const stage = ui.remote.closest('.stage').getBoundingClientRect();
+  const tops = [document.querySelector('.controls').getBoundingClientRect().top];
+  if (!ui.overlay.hidden) tops.push(ui.overlay.getBoundingClientRect().top);
+  return Math.max(Math.min(...tops, stage.bottom) - stage.top - 6, stage.height * .35);
+}
+
+function stopCompanion() {
+  companionRequest++;
+  if (companion) {
+    const { frames, averageMs, worstMs } = companion.stats();
+    diag('companion-stop', `frames=${frames} avg=${averageMs.toFixed(1)} worst=${worstMs.toFixed(0)}`);
+    companion.stop();
+    companion = null;
+  }
+  showCompanionChoice('none');
+}
+
+async function chooseCompanion(id) {
+  if (id !== 'none' && (companion || !call)) return;
+  stopCompanion();
+  if (id === 'none') return;
+  const request = companionRequest;
+  showCompanionChoice(id, true);
+  try {
+    const { startCompanion } = await import('./companion.js');
+    if (request !== companionRequest) return;
+    const started = await startCompanion({
+      stage: ui.remote.closest('.stage'),
+      label: t('Blip, your companion. Tap to play.'),
+      floor: companionFloor,
+      // Keep clear of the handle that pulls the chat in.
+      edge: () => document.querySelector('.chat-pull')?.offsetWidth || 0,
+      onLost: () => {
+        diag('companion-lost');
+        stopCompanion();
+        toast(t('The companion was turned off to protect the call.'));
+      },
+    });
+    if (request !== companionRequest) return started.stop();
+    companion = started;
+    showCompanionChoice(id);
+    diag('companion-start', id);
+  } catch (error) {
+    if (request !== companionRequest) return;
+    diag('companion-error', String(error?.message || error).slice(0, 60));
+    stopCompanion();
+    toast(t('The companion could not start.'));
+  }
+}
+showCompanionChoice('none');
 
 ui.effects.addEventListener('click', () => openEffects(effectsPanel.hidden));
 effectsSlider.addEventListener('input', () => {

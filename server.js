@@ -22,6 +22,7 @@ const files = new Map([
   ['/photos.js', ['photos.js', 'text/javascript']],
   ['/reactions.js', ['reactions.js', 'text/javascript']],
   ['/gpu-probe.js', ['gpu-probe.js', 'text/javascript']],
+  ['/companion.js', ['companion.js', 'text/javascript']],
   ['/translation.js', ['translation.js', 'text/javascript']],
   ['/sw.js', ['sw.js', 'text/javascript']],
   ['/vendor/qrcode.js', ['vendor/qrcode.js', 'text/javascript']],
