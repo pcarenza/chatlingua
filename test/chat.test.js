@@ -184,6 +184,45 @@ for (const android of [false, true]) {
     assert.deepEqual(await ana.run(() => chat.store.queued()), [], 'deleting the voice message takes its words out of the queue');
   });
 
+  test('reactions arrive on either person\'s message, change, and can be taken back' + where, options, async () => {
+    const { ana, ben } = await friends(android);
+    const id = await ana.send(ben.code, 'Hello');
+    const given = async (page, other) => {
+      const { reactions } = (await page.history(other.code)).find(message => message.id === id);
+      return [reactions?.me?.emoji, reactions?.them?.emoji];
+    };
+    const shows = (page, other, mine, theirs) => until(async () => {
+      const [me, them] = await given(page, other);
+      return me === mine && them === theirs;
+    }, 'the reactions ' + mine + ' and ' + theirs);
+    await until(async () => (await texts(ben, ana.code)).length === 1, 'the message');
+    await ben.act('react', ana.code, id, { mine: false, emoji: '👍' });
+    await shows(ana, ben, undefined, '👍');
+    await ana.act('react', ben.code, id, { mine: true, emoji: '😂' });
+    await shows(ben, ana, '👍', '😂');
+    await ben.act('react', ana.code, id, { mine: false, emoji: '❤️' });
+    await shows(ana, ben, '😂', '❤️');
+    await ben.act('react', ana.code, id, { mine: false, emoji: null });
+    await shows(ana, ben, '😂', null);
+    assert.equal((await ana.history(ben.code)).length, 1, 'a reaction is not a message of its own');
+    assert.deepEqual(await ana.run(() => chat.store.unread()), {});
+    for (const emoji of ['', 'ok', '👍👍', '<b>', undefined]) {
+      await assert.rejects(ana.act('react', ben.code, id, { mine: true, emoji }));
+    }
+    await assert.rejects(ana.act('react', ben.code, id, { mine: false, emoji: '👍' }), 'not a message of theirs');
+
+    // Only the last choice is sent.
+    await ana.run(() => chat.sync.stop());
+    const queued = await ana.run(async (other, id) => {
+      for (const emoji of ['👎', '😮']) await chat.store.react(other, id, { mine: true, emoji });
+      return (await chat.store.queued()).map(({ payload }) => payload.emoji);
+    }, ben.code, id);
+    assert.deepEqual(queued, ['😮']);
+    await ana.run((other, id) => chat.store.deleteText(other, id), ben.code, id);
+    assert.deepEqual(await ana.run(async () => (await chat.store.queued()).map(({ payload }) => payload.type)), ['delete']);
+    assert.equal((await ana.history(ben.code))[0].reactions, undefined);
+  });
+
   test('a message deleted before it was sent never leaves' + where, options, async () => {
     const { ana, ben } = await friends(android);
     await ana.run(() => chat.sync.stop());
@@ -525,6 +564,20 @@ test('conversation screen shows offline delivery, unread counts and read ticks',
   await until(() => seen(ana, 'I am back'), 'reply in the screen');
   assert.equal(await ana.run(() => document.querySelector('.conversation article:last-child blockquote').textContent),
     'Sent while Ben was away');
+  // A long press on the message opens the reactions, and tapping one shows it on both sides.
+  await back.run(async () => {
+    const row = [...document.querySelectorAll('.conversation article')].find(row => row.textContent.includes('Sent while Ben was away'));
+    document.activeElement.blur();
+    const press = type => row.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, button: 0 }));
+    press('pointerdown');
+    await new Promise(resolve => setTimeout(resolve, 700));
+    press('pointerup');
+    if (document.activeElement !== row) throw new Error('The long press did not open the message');
+    [...row.querySelectorAll('.reaction-bar button')].find(button => button.textContent === '👍').click();
+  });
+  for (const page of [back, ana]) {
+    await until(() => page.run(() => document.querySelector('.conversation .chat-reactions')?.textContent === '👍'), 'the reaction on the screen');
+  }
   const otherTab = await openBen(base);
   for (const enabled of [true, false]) {
     await otherTab.run(value => localStorage.setItem('chatlingua.savedChatOnlineTranslation', value), enabled ? '1' : '0');

@@ -4,6 +4,7 @@ import { maxText, openChatStore, voiceMaxSeconds } from './chat-store.js';
 import { createChatSync } from './chat-sync.js';
 import { cleanMediaName, mediaFormat, mediaKind, mediaLabel, mediaTypes } from './media.js';
 import { openPhotoViewer, photoLabel, preparePhoto, validPhoto } from './photos.js';
+import { onLongPress, reactionBar, showReactions } from './reactions.js';
 import { addSticker, showStickers, validWebp } from './stickers.js';
 import { serverTranslator, translateText } from './translation.js';
 
@@ -65,6 +66,15 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
   log.setAttribute('role', 'log');
   log.setAttribute('aria-label', t('Chat messages'));
   log.tabIndex = 0;
+  // Focus shows a message's reactions and actions, as a tap does.
+  onLongPress(log, target => {
+    const row = target.closest('.chat-message');
+    const actions = row?.querySelector(':scope > footer');
+    if (!actions) return false;
+    row.focus({ preventScroll: true });
+    actions.scrollIntoView({ block: 'nearest' });
+    return true;
+  });
   const kept = make('p', 'Messages are kept on this device for 30 days.', log);
   kept.className = 'conversation-kept';
   const options = make('details', '', dialog);
@@ -740,10 +750,11 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       const retry = mine && ['expired', 'failed'].includes(state);
       const save = kind === 'sticker' && !mine && !waiting && !gone;
       // Buttons are only replaced when they change, so one that has focus keeps it.
-      const key = [mine, retry, save].join();
+      const key = [mine, retry, save, current.reactions?.me?.emoji].join();
       if (actionsFor === key) return;
       actionsFor = key;
       actions.replaceChildren();
+      addReactionBar(actions, current);
       button('Reply', actions, () => setMode('reply', { id: current.id, label: fileLabel(current.file) }));
       if (save) {
         button('Save sticker', actions, async () => {
@@ -852,11 +863,13 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       showQuote(row, next, quoted);
       showActions();
       showTranscript(row, actions, next, screen);
+      showGiven(row, next);
       row.showNote();
       start();
     };
     showActions();
     showTranscript(row, actions, message, screen);
+    showGiven(row, message);
     row.showNote();
     start();
     return row;
@@ -899,6 +912,17 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
       queueTranslation(screen, message, target);
     }
   }
+
+  function addReactionBar(actions, message) {
+    // A message that never arrived can't be reacted to.
+    if (['expired', 'failed'].includes(message.state)) return;
+    actions.append(reactionBar(t, message.reactions?.me?.emoji, emoji => {
+      document.activeElement?.blur();
+      act('react', message.id, { mine: message.from === 'me', emoji });
+    }));
+  }
+  const showGiven = (row, { reactions }) =>
+    showReactions(row, [[t('You'), reactions?.me?.emoji], [active.contact.label, reactions?.them?.emoji]]);
 
   function showTime(time, message) {
     time.dateTime = new Date(message.at).toISOString();
@@ -956,6 +980,8 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     row.tabIndex = 0;
     row.addEventListener('click', event => { if (!event.target.closest('button')) row.focus(); });
     const actions = make('footer', '', row);
+    addReactionBar(actions, message);
+    showGiven(row, message);
     button('Reply', actions, () => setMode('reply', message));
     const screen = active;
     const target = targetFor(screen);
@@ -983,10 +1009,10 @@ export function createConversations({ t, interfaceLocale, sourceLocale, targetLo
     return row;
   }
 
-  function act(action, id) {
+  function act(action, id, ...details) {
     const screen = active;
     showError();
-    sync[action](screen.contact.code, id).catch(() => {
+    sync[action](screen.contact.code, id, ...details).catch(() => {
       if (active === screen) showError('Could not save the message.');
     });
   }

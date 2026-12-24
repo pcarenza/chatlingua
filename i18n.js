@@ -115,6 +115,7 @@ Edit|Editar|Modifier|Editar
 Delete|Eliminar|Supprimer|Excluir
 Save|Guardar|Enregistrer|Salvar
 edited|editado|modifié|editado
+Reactions|Reacciones|Réactions|Reações
 Message actions|Acciones del mensaje|Actions du message|Ações da mensagem
 Cancel reply|Cancelar respuesta|Annuler la réponse|Cancelar resposta
 Cancel editing|Cancelar edición|Annuler la modification|Cancelar edição

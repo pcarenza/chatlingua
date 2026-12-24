@@ -274,7 +274,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
         const body = await encryptMessage(payload, {
           id, privateKey: me.privateKey, from: me, to: { profile: chat, device, key },
         });
-        // A new sticker is a message like any other, so it makes a notification. Edits and deletes don't.
+        // A new sticker is a message like any other, so it makes a notification. Edits, reactions and deletes don't.
         const reply = await ask('send:' + id, 'send', { id, to: chat, device, body,
           ...payload.type === 'file' ? { file: true } : payload.type !== 'text' && { quiet: true } });
         if (reply.code !== 'device-changed') return reply.code ? reply : undefined;
@@ -301,9 +301,10 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
           if (again) skipped.clear();
           again = false;
           const queued = await store.queued();
-          // A voice message's words wait until the voice message itself has gone, so they never arrive first.
+          // A voice message's words, and a reaction to my own message, wait until the message itself has gone, so they
+          // never arrive first.
           const item = queued.find(({ id, chat, payload }) => !skipped.has(chat) && (payload.type !== 'file' || uploaded.has(id)) &&
-            (payload.type !== 'transcript' || !queued.some(other => other.id === payload.target)));
+            (!['transcript', 'reaction'].includes(payload.type) || !queued.some(other => other.id === payload.target)));
           if (!item) {
             if (again) continue;
             break;
@@ -591,6 +592,7 @@ export function createChatSync({ store, profile, onChange = () => {}, onStatus =
     edit: act(store.editText), // (code, id, { text, locale })
     sendFile: act(store.addFile), // (code, { kind, data, replyTo })
     sendTranscript: act(store.addTranscript), // (code, voice message id, { text, locale })
+    react: act(store.react), // (code, id, { mine, emoji }), without an emoji to take it back
     remove: act(async (chat, id) => { if (await store.deleteText(chat, id)) forget(profile, id); }), // (code, id)
     retry: act(store.retryText), // (code, id), after "expired" or "failed"
     async markRead(chat) {

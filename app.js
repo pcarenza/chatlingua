@@ -5,6 +5,7 @@ import { androidRecognition, speechRestart, androidStickerImport, androidTransla
 import { localizeInterface } from './i18n.js';
 import { mediaFormat, mediaLabel, mediaTypes } from './media.js';
 import { openPhotoViewer, photoLabel, photoMaxBytes, photoTypes, preparePhoto, validPhoto } from './photos.js';
+import { onLongPress, reactionBar, showReactions, validReaction } from './reactions.js';
 import { createRinger } from './ringer.js';
 import { FILTERS as ALL_FILTERS, createFilterPipeline, cssFilters, defaultIntensity, gpuEffectsKey, gpuEffectsOffered } from './video-filters.js';
 import { EMOJIS, FACE_EFFECTS as ALL_FACE_EFFECTS, defaultEmoji, faceModelLoaded, loadFaceModel } from './face-effects.js';
@@ -1377,6 +1378,7 @@ function selectChat(record) {
   record.article.setAttribute('aria-pressed', 'true');
   chatBar.replaceChildren();
   chatBar.setAttribute('aria-label', t('Message actions'));
+  chatBar.append(reactionBar(t, record.reactions?.me, emoji => reactToChat(record, emoji)));
   const actions = [['Reply', replyToChat]];
   if (!record.media || navigator.canShare) actions.push(['Forward', record.media ? forwardMedia : record.sticker ? forwardSticker : forwardChat]);
   if (record.translated) actions.unshift([originalVisible(record) ? 'Hide original' : 'Show original', toggleOriginal]);
@@ -1463,10 +1465,37 @@ async function forwardChat(record) {
   }
 }
 
+function setReaction(record, who, emoji) {
+  record.reactions = { ...record.reactions, [who]: emoji };
+  const log = ui['chat-messages'];
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+  showReactions(record.article, [[t('You'), record.reactions.me], [t('Partner'), record.reactions.them]]);
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+function reactToChat(record, emoji) {
+  selectChat(undefined);
+  try {
+    if (call?.channel?.readyState !== 'open') throw new Error('Not connected');
+    call.channel.send(JSON.stringify({ type: 'chat-reaction', id: record.id, emoji }));
+  } catch {
+    flashChatStatus(t('Message could not be sent. Try again.'));
+    return;
+  }
+  setReaction(record, 'me', emoji);
+}
+
+function handleChatReaction({ id, emoji }) {
+  const record = validChatId(id) && chatRecords.get(id);
+  if (!record || record.deleted || (emoji !== null && !validReaction(emoji))) return;
+  setReaction(record, 'them', emoji);
+}
+
 function markDeleted(record) {
   if (selectedChat === record) selectChat(undefined);
   if (compose?.id === record.id) clearCompose();
   record.deleted = true;
+  showReactions(record.article, []);
   releaseSticker(record);
   record.article.classList.add('deleted');
   record.article.removeAttribute('tabindex');
@@ -1659,13 +1688,12 @@ function handleChatLogClick(event) {
 }
 
 ui['chat-messages'].addEventListener('click', handleChatLogClick);
-// Phones report a long press as a context menu; open the message menu instead of selecting text.
-ui['chat-messages'].addEventListener('contextmenu', event => {
-  if (!matchMedia('(pointer: coarse)').matches) return;
-  const record = chatRecords.get(event.target.closest?.('.chat-message')?.dataset.id);
-  if (!record || record.deleted) return;
-  event.preventDefault();
+// A long press opens the message menu, with the reactions, instead of selecting text.
+onLongPress(ui['chat-messages'], target => {
+  const record = chatRecords.get(target.closest('.chat-message')?.dataset.id);
+  if (!record || record.deleted) return false;
   if (selectedChat !== record) selectChat(record);
+  return true;
 });
 ui['chat-messages'].addEventListener('keydown', event => {
   if (event.key === 'Escape' && selectedChat) {
@@ -2362,6 +2390,7 @@ function connectChannel(session, channel) {
       }
       if (message?.type === 'chat-edit') return handleChatEdit(session, message);
       if (message?.type === 'chat-delete') return handleChatDelete(message);
+      if (message?.type === 'chat-reaction') return handleChatReaction(message);
       if (message?.type === 'diag-request') return answerDiagnosticsRequest(session);
       if (message.type === 'diag-code' && typeof message.code === 'string') {
         const code = message.code.replace(/[^\w-]/g, '').slice(0, 20);

@@ -3,6 +3,7 @@ import { createIdentity, newFileKey } from './chat-crypto.js';
 import { openAndroidDatabase, openBrowserDatabase } from './chat-database.js';
 import { openFileStore, openNativeFileStore } from './chat-files.js';
 import { validMediaName } from './media.js';
+import { validReaction } from './reactions.js';
 
 export const maxText = 4000;
 const day = 86_400_000;
@@ -36,13 +37,16 @@ function validFile({ kind, file, replyTo, ...rest }) {
 
 // Valid, but from a newer version of the app.
 const unsupported = payload => typeof payload?.type === 'string' &&
-  (payload.type === 'file' ? typeof payload.kind === 'string' && !Object.hasOwn(fileKinds, payload.kind) : !['text', 'edit', 'delete', 'transcript'].includes(payload.type));
+  (payload.type === 'file' ? typeof payload.kind === 'string' && !Object.hasOwn(fileKinds, payload.kind) : !['text', 'edit', 'delete', 'transcript', 'reaction'].includes(payload.type));
 
 // What an encrypted message may contain. Anything else is kept as "unreadable".
 function validPayload(payload) {
   if (!payload || !Number.isFinite(payload.at)) return false;
   if (payload.type === 'delete') return uuidPattern.test(payload.target);
   if (payload.type === 'file') return validFile(payload);
+  // mine: whether the message belongs to the person reacting. No emoji takes the reaction back.
+  if (payload.type === 'reaction') return uuidPattern.test(payload.target) && typeof payload.mine === 'boolean' &&
+    (payload.emoji === null || validReaction(payload.emoji)) && Object.keys(payload).sort().join() === 'at,emoji,mine,target,type';
   if (!validText(payload.text) || !localePattern.test(payload.locale)) return false;
   // The words of a voice message (stage 8): sent as its own message, because older versions refuse extra file fields.
   if (payload.type === 'transcript') return uuidPattern.test(payload.target) && Object.keys(payload).sort().join() === 'at,locale,target,text,type';
@@ -88,9 +92,16 @@ export async function openChatStore() {
     messages.put({ ...rest, text, locale });
     return true;
   }
+  // Each person has one reaction per message. who is the person reacting. One that was taken back stays as null, so an
+  // older one that comes late can't replace it.
+  function applyReaction(messages, message, who, { emoji, at }) {
+    if (!message || message.deleted || message.kind || at < (message.reactions?.[who]?.at ?? 0)) return false;
+    messages.put({ ...message, reactions: { ...message.reactions, [who]: { emoji, at } } });
+    return true;
+  }
   function applyDelete(messages, message) {
     if (!message || message.kind) return false;
-    const { text, locale, replyTo, edited, unread, translation, file, ...rest } = message;
+    const { text, locale, replyTo, edited, unread, translation, file, reactions, ...rest } = message;
     messages.put({ ...rest, deleted: true });
     return true;
   }
@@ -189,6 +200,21 @@ export async function openChatStore() {
       });
     },
 
+    // My reaction to a message, or null to take it back. mine: whether it is my own message.
+    async react(chat, target, { mine, emoji }) {
+      const payload = { type: 'reaction', target, mine, emoji, at: Date.now() };
+      if (!validPayload(payload)) throw new Error('Invalid message');
+      return transact(['messages', 'outbox'], 'readwrite', async (messages, outbox) => {
+        const message = await record(messages, chat, mine ? 'me' : 'them', target);
+        if ((mine && message && neverArrived(message)) || !applyReaction(messages, message, 'me', payload)) throw new Error('Message unavailable');
+        // Only the last choice matters. An item with a device may have reached the server already.
+        for (const item of await outbox.all()) {
+          if (item.chat === chat && item.payload.type === 'reaction' && item.payload.target === target && !item.device) outbox.delete(item.seq);
+        }
+        outbox.add({ id: crypto.randomUUID(), chat, payload, state: 'queued' });
+      });
+    },
+
     // Returns whether the message had a file, so the server's copy can be deleted too.
     async deleteText(chat, target) {
       const payload = { type: 'delete', target, at: Date.now() };
@@ -201,7 +227,7 @@ export async function openChatStore() {
         // The text must not stay in the queue, in the message itself or in an edit. An item with a device may have
         // reached the server already, so it keeps its place but would now repeat the delete.
         for (const item of items) {
-          if (item.id !== target && !(['edit', 'transcript'].includes(item.payload.type) && item.payload.target === target)) continue;
+          if (item.id !== target && !(['edit', 'transcript', 'reaction'].includes(item.payload.type) && item.payload.target === target)) continue;
           if (item.device) outbox.put({ ...item, payload }); else outbox.delete(item.seq);
         }
         // If it never left this device, nobody needs to hear about it.
@@ -307,6 +333,9 @@ export async function openChatStore() {
           }
           messages.add({ chat, from: 'them', id, at, saved: Date.now(), ...replyTo && { replyTo }, file: { kind, ...file, waiting: true }, unread: 1 });
           download = id;
+        } else if (payload.type === 'reaction') {
+          // Dropped if the message is no longer here.
+          applyReaction(messages, await record(messages, chat, payload.mine ? 'them' : 'me', payload.target), 'them', payload);
         } else {
           const message = await record(messages, chat, 'them', payload.target);
           // Words for a voice message that isn't here (it was deleted, or never arrived) are dropped.
