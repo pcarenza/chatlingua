@@ -193,6 +193,7 @@ Alien|Alienígena|Extraterrestre|Alienígena
 Squash|Aplastar|Écraser|Achatar
 Companion|Compañero|Compagnon|Companheiro
 Kiki, your companion. Tap to play.|Kiki, tu compañero. Toca para jugar.|Kiki, votre compagnon. Touchez pour jouer.|Kiki, seu companheiro. Toque para brincar.
+Your partner brought Kiki. You can turn Kiki off in Effects.|La otra persona trajo a Kiki. Puedes desactivarlo en Efectos.|Votre interlocuteur a amené Kiki. Vous pouvez désactiver Kiki dans Effets.|A outra pessoa trouxe Kiki. Você pode desativar Kiki em Efeitos.
 The companion could not start.|No se pudo iniciar el compañero.|Impossible de démarrer le compagnon.|Não foi possível iniciar o companheiro.
 The companion was turned off to protect the call.|El compañero se desactivó para proteger la llamada.|Le compagnon a été désactivé pour protéger l’appel.|O companheiro foi desativado para proteger a chamada.
 Face effects could not load.|No se pudieron cargar los efectos de cara.|Impossible de charger les effets de visage.|Não foi possível carregar os efeitos de rosto.

@@ -2358,6 +2358,7 @@ function connectChannel(session, channel) {
     get('add-call-contact').disabled = false;
     // media: this version can receive files on a separate data channel.
     sendCaption(session, { type: 'language', locale: ui.spoken.value, media: 1, photos: 1, web: buildVersion, app: appVersion });
+    if (companion) sendCaption(session, { type: 'companion', act: 'show' });
     diag('channel-open', `spoken=${ui.spoken.value} source=${ui.source.value} target=${ui.target.value}`);
   };
   channel.onclose = () => {
@@ -2391,6 +2392,7 @@ function connectChannel(session, channel) {
       if (message?.type === 'chat-edit') return handleChatEdit(session, message);
       if (message?.type === 'chat-delete') return handleChatDelete(message);
       if (message?.type === 'chat-reaction') return handleChatReaction(message);
+      if (message?.type === 'companion') return handleCompanion(session, message);
       if (message?.type === 'diag-request') return answerDiagnosticsRequest(session);
       if (message.type === 'diag-code' && typeof message.code === 'string') {
         const code = message.code.replace(/[^\w-]/g, '').slice(0, 20);
@@ -3490,10 +3492,12 @@ function chooseEmoji(emoji) {
   call?.pipeline?.setFaceEmoji(emoji);
 }
 
-// Companion: a small 3D character drawn over the call on this device only. It is never part of the sent video.
+// Companion: a small 3D character drawn over the call. It is never part of the sent video: each person's page draws
+// its own and follows what the other does to it, through 'companion' messages on the call's data channel.
+// act 'show' offers it to the other person; the other acts belong to companion.js.
 const companionGrid = get('companion-grid'), companionChips = new Map();
-let companion = null, companionRequest = 0;
-for (const [id, label] of [['none', t('None')], ['kiki', 'Kiki']]) companionChips.set(id, makeChip(companionGrid, label, () => chooseCompanion(id)));
+let companion = null, companionRequest = 0, companionLoading = false;
+for (const [id, label] of [['none', t('None')], ['kiki', 'Kiki']]) companionChips.set(id, makeChip(companionGrid, label, () => { if (call) call.companionOff = id === 'none'; chooseCompanion(id); }));
 companionChips.get('kiki').translate = false;
 
 function showCompanionChoice(id, loading = false) {
@@ -3514,6 +3518,7 @@ function companionFloor() {
 
 function stopCompanion() {
   companionRequest++;
+  companionLoading = false;
   if (companion) {
     const { frames, averageMs, worstMs } = companion.stats();
     diag('companion-stop', `frames=${frames} avg=${averageMs.toFixed(1)} worst=${worstMs.toFixed(0)}`);
@@ -3523,11 +3528,19 @@ function stopCompanion() {
   showCompanionChoice('none');
 }
 
-async function chooseCompanion(id) {
-  if (id !== 'none' && (companion || !call)) return;
+function handleCompanion(session, message) {
+  if (message.act !== 'show') return companion?.receive(message);
+  // Someone who turned it off does not get it back until they choose it.
+  if (!companion && !companionLoading && !session.companionOff) chooseCompanion('kiki', true);
+}
+
+async function chooseCompanion(id, invited = false) {
+  const session = call;
+  if (id !== 'none' && (companion || companionLoading || !session)) return;
   stopCompanion();
   if (id === 'none') return;
   const request = companionRequest;
+  companionLoading = true;
   showCompanionChoice(id, true);
   try {
     const { startCompanion } = await import('./companion.js');
@@ -3538,19 +3551,25 @@ async function chooseCompanion(id) {
       floor: companionFloor,
       // Keep clear of the handle that pulls the chat in.
       edge: () => document.querySelector('.chat-pull')?.offsetWidth || 0,
+      onShare: message => { if (call === session) sendCaption(session, { type: 'companion', ...message }); },
       onLost: () => {
         diag('companion-lost');
+        session.companionOff = true;
         stopCompanion();
         toast(t('The companion was turned off to protect the call.'));
       },
     });
     if (request !== companionRequest) return started.stop();
     companion = started;
+    companionLoading = false;
     showCompanionChoice(id);
-    diag('companion-start', id);
+    diag('companion-start', id + (invited ? ' invited' : ''));
+    if (invited) toast(t('Your partner brought Kiki. You can turn Kiki off in Effects.'));
+    else sendCaption(session, { type: 'companion', act: 'show' });
   } catch (error) {
     if (request !== companionRequest) return;
     diag('companion-error', String(error?.message || error).slice(0, 60));
+    session.companionOff = true;
     stopCompanion();
     toast(t('The companion could not start.'));
   }

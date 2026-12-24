@@ -267,3 +267,39 @@ test('a partner whose app does not know photos gets nothing, and the sender is t
   await pickPhoto(guest, { width: 60, height: 40 });
   await until(async () => (await shownPhotos(host)).length === 1, 'the photo from the other direction');
 });
+
+// ---- Companion ----
+
+test('Kiki appears for both people, follows what either does, and stays off for someone who turned it off', { ...options, timeout: 120_000 }, async () => {
+  const { host, guest } = await chatCall();
+  const choose = (page, name) => page.run(name => [...document.querySelectorAll('#companion-grid button')].find(button => button.textContent === name).click(), name);
+  const shown = page => page.run(() => !!document.querySelector('.companion'));
+  // Counts the actions that reach a page.
+  for (const page of [host, guest]) await page.run(() => {
+    window.sent = [];
+    const { send } = RTCDataChannel.prototype;
+    RTCDataChannel.prototype.send = function (data) {
+      if (typeof data === 'string' && data.includes('"companion"')) window.sent.push(JSON.parse(data).act);
+      return send.call(this, data);
+    };
+  });
+  await choose(host, 'Kiki');
+  await until(async () => await shown(host) && await shown(guest), 'Kiki on both sides');
+  assert.deepEqual(await guest.run(() => window.sent), [], 'an invited Kiki does not invite back');
+
+  await guest.run(() => document.querySelector('.companion-touch').click());
+  assert.deepEqual(await guest.run(() => window.sent), ['boop']);
+  await sleep(300);
+  assert.deepEqual(await host.run(() => window.sent), ['show'], 'a followed poke is not sent back');
+
+  await choose(guest, 'None');
+  assert.ok(!await shown(guest) && await shown(host), 'off is only for the person who chose it');
+  await choose(host, 'None');
+  await choose(host, 'Kiki');
+  await until(async () => (await host.run(() => window.sent)).filter(act => act === 'show').length === 2, 'the second invitation');
+  await sleep(500);
+  assert.ok(!await shown(guest), 'it does not come back uninvited');
+  await host.run(() => document.querySelector('#end').click());
+  assert.ok(!await shown(host), 'it leaves with the call');
+  await browser.clear();
+});
