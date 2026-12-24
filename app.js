@@ -8,6 +8,7 @@ import { openPhotoViewer, photoLabel, photoMaxBytes, photoTypes, preparePhoto, v
 import { onLongPress, reactionBar, showReactions, validReaction } from './reactions.js';
 import { createRinger } from './ringer.js';
 import { FILTERS as ALL_FILTERS, createFilterPipeline, cssFilters, defaultIntensity, gpuEffectsKey, gpuEffectsOffered } from './video-filters.js';
+import { startSnow } from './snow.js';
 import { EMOJIS, FACE_EFFECTS as ALL_FACE_EFFECTS, defaultEmoji, faceModelLoaded, loadFaceModel } from './face-effects.js';
 // The Android app draws effects without the GPU, so it only offers colour filters with a canvas version and overlay faces.
 const FILTERS = gpuEffectsOffered ? ALL_FILTERS : ALL_FILTERS.filter(item => item.id === 'none' || Object.hasOwn(cssFilters, item.id));
@@ -2549,6 +2550,7 @@ function leave(message, state = 'idle') {
   faceRequest++;
   setFaceBusy(false);
   stopCompanion();
+  setSnow(false);
   openEffects(false);
   request('/' + session.id + '/leave', { token: session.token, method: 'POST', keepalive: true }).catch(() => {});
   ui.local.srcObject = ui.remote.srcObject = null;
@@ -3497,8 +3499,26 @@ function chooseEmoji(emoji) {
 // act 'show' offers it to the other person; the other acts belong to companion.js.
 const companionGrid = get('companion-grid'), companionChips = new Map();
 let companion = null, companionRequest = 0, companionLoading = false;
-for (const [id, label] of [['none', t('None')], ['kiki', 'Kiki']]) companionChips.set(id, makeChip(companionGrid, label, () => { if (call) call.companionOff = id === 'none'; chooseCompanion(id); }));
+for (const [id, label] of [['none', t('None')], ['kiki', 'Kiki']]) companionChips.set(id, makeChip(companionGrid, label, () => {
+  if (call) call.companionOff = id === 'none';
+  if (id === 'none') setSnow(false);
+  chooseCompanion(id);
+}));
 companionChips.get('kiki').translate = false;
+// Snow falls on this screen only, with or without Kiki.
+let stopSnow = null;
+const snowChip = makeChip(companionGrid, t('Snow'), () => setSnow(!stopSnow));
+function setSnow(on) {
+  if (on && !stopSnow && call) stopSnow = startSnow(ui.remote.closest('.stage'));
+  if (!on) { stopSnow?.(); stopSnow = null; }
+  showExtras();
+}
+// None means neither is on.
+function showExtras() {
+  snowChip.setAttribute('aria-pressed', String(Boolean(stopSnow)));
+  if (stopSnow) companionChips.get('none').setAttribute('aria-pressed', 'false');
+  else companionChips.get('none').setAttribute('aria-pressed', String(companionChips.get('kiki').getAttribute('aria-pressed') !== 'true'));
+}
 
 function showCompanionChoice(id, loading = false) {
   for (const [key, chip] of companionChips) {
@@ -3506,6 +3526,7 @@ function showCompanionChoice(id, loading = false) {
     chip.toggleAttribute('aria-busy', false);
     if (loading && key === id) chip.setAttribute('aria-busy', 'true');
   }
+  showExtras();
 }
 
 // It stands on the captions, or on the controls when there are none.

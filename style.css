@@ -413,13 +413,15 @@ body.in-call .hero-icon { background: #373c66; border-color: #777da9; }
 #voice-settings[hidden] { display: none; }
 
 /* Camera effects */
+/* Behind Kiki and the captions, in front of the video. */
+.snow { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; pointer-events: none; }
 .companion { position: absolute; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; }
 .companion > * { position: absolute; left: 0; top: 0; }
 .companion-shadow { border-radius: 50%; background: radial-gradient(closest-side, #000c, #0000); }
 .companion-touch { min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 48% 48% 30% 30%; background: transparent; pointer-events: auto; touch-action: none; cursor: grab; -webkit-tap-highlight-color: transparent; }
 .companion-touch:hover:not(:disabled), .companion-touch:active { background: transparent; }
 .companion-touch:active { cursor: grabbing; }
-body.android-pip .companion { display: none; }
+body.android-pip :is(.companion, .snow) { display: none; }
 .effects-panel[hidden] { display: none; }
 .effects-panel { position: absolute; z-index: 5; left: 50%; bottom: calc(var(--controls-h, 5.5rem) + .5rem); transform: translateX(-50%); width: min(440px, calc(100% - 1.5rem)); max-height: min(70dvh, 34rem); display: flex; flex-direction: column; gap: .6rem; padding: .8rem; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line, #3c5052); border-radius: 16px; background: var(--surface, #0b1415); color: #fff; }
 .effects-panel h2 { margin: 0; font-size: 1rem; }

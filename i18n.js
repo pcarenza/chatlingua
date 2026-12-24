@@ -194,7 +194,8 @@ Tiny face|Cara pequeña|Petit visage|Rosto pequeno
 Big head|Cabeza grande|Grosse tête|Cabeça grande
 Alien|Alienígena|Extraterrestre|Alienígena
 Squash|Aplastar|Écraser|Achatar
-Companion|Compañero|Compagnon|Companheiro
+Extras|Extras|Extras|Extras
+Snow|Nieve|Neige|Neve
 Kiki, your companion. Tap to play.|Kiki, tu compañero. Toca para jugar.|Kiki, votre compagnon. Touchez pour jouer.|Kiki, seu companheiro. Toque para brincar.
 Your partner brought Kiki. You can turn Kiki off in Effects.|La otra persona trajo a Kiki. Puedes desactivarlo en Efectos.|Votre interlocuteur a amené Kiki. Vous pouvez désactiver Kiki dans Effets.|A outra pessoa trouxe Kiki. Você pode desativar Kiki em Efeitos.
 The companion could not start.|No se pudo iniciar el compañero.|Impossible de démarrer le compagnon.|Não foi possível iniciar o companheiro.
