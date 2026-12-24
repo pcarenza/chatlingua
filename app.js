@@ -3493,8 +3493,8 @@ function chooseEmoji(emoji) {
 // Companion: a small 3D character drawn over the call on this device only. It is never part of the sent video.
 const companionGrid = get('companion-grid'), companionChips = new Map();
 let companion = null, companionRequest = 0;
-for (const [id, label] of [['none', t('None')], ['blip', 'Blip']]) companionChips.set(id, makeChip(companionGrid, label, () => chooseCompanion(id)));
-companionChips.get('blip').translate = false;
+for (const [id, label] of [['none', t('None')], ['kiki', 'Kiki']]) companionChips.set(id, makeChip(companionGrid, label, () => chooseCompanion(id)));
+companionChips.get('kiki').translate = false;
 
 function showCompanionChoice(id, loading = false) {
   for (const [key, chip] of companionChips) {
@@ -3534,7 +3534,7 @@ async function chooseCompanion(id) {
     if (request !== companionRequest) return;
     const started = await startCompanion({
       stage: ui.remote.closest('.stage'),
-      label: t('Blip, your companion. Tap to play.'),
+      label: t('Kiki, your companion. Tap to play.'),
       floor: companionFloor,
       // Keep clear of the handle that pulls the chat in.
       edge: () => document.querySelector('.chat-pull')?.offsetWidth || 0,
